@@ -2,6 +2,14 @@ obj-m += pagewalker.o
 pagewalker-objs := pagewalker_device.o walk.o
 
 PROFILE ?= debug
+ifneq ($(words $(filter debug release,$(PROFILE))) $(words $(PROFILE)),1 1)
+$(error PROFILE takes debug or release, not '$(PROFILE)')
+endif
+ifneq ($(LLVM),)
+ifneq ($(words $(filter 0 1 -% %/,$(LLVM))) $(words $(LLVM)),1 1)
+$(error LLVM takes 0, 1, -<version>, or <dir>/, not '$(LLVM)')
+endif
+endif
 ifneq ($(KERNELRELEASE),)
 include $(src)/profile.mk
 endif
@@ -18,10 +26,12 @@ all:
 ifeq ($(PROFILE),release)
 	$(OBJCOPY) --only-keep-debug pagewalker.ko pagewalker.ko.debug
 	$(OBJCOPY) --strip-debug --add-gnu-debuglink=pagewalker.ko.debug pagewalker.ko
-else
+else ifeq ($(PROFILE),debug)
 	rm -f pagewalker.ko.debug
+else
+	$(error PROFILE takes debug or release, not '$(PROFILE)')
 endif
 
 clean:
-	rm -rf *.o *.ko *.ko.debug *.mod *.mod.c *.mod.o .*.cmd .*.o.d .module-common.o modules.order \
-		Module.symvers .tmp_versions
+	rm -rf *.o *.ko *.ko.debug *.mod *.mod.c *.mod.o .*.cmd .*.o.d \
+		.module-common.o modules.order Module.symvers .tmp_versions

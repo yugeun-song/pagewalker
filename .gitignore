@@ -1,43 +1,129 @@
-tags
-.tags*
-.netrw*
-*.swp
-*.swo
-
-# clangd compile database: generated per kernel tree with `make index`, carries
-# absolute machine-specific paths, so it is not committed (the .clangd config is).
-compile_commands.json
-
+# Kernel module build artifacts (kbuild)
 kernel/*.o
+kernel/*.o.d
 kernel/*.ko
-kernel/*.mod.c
+kernel/*.ko.debug
 kernel/*.mod
+kernel/*.mod.c
 kernel/*.order
 kernel/*.symvers
 kernel/.*.cmd
 kernel/.tmp_versions/
-kernel/modules.order
 kernel/Module.symvers
-kernel/*.o.d
+kernel/modules.order
 
+# User-space build output
 /bin/
 /build/
-kernel/*.ko.debug
 
+# Module-signing key material (never commit)
+MOK.*
+signing_key.*
+*.priv
+*.key
+*.pem
+*.der
+*.cer
+*.crt
+*.x509
+*.p12
+*.pfx
+
+# Other private keys / secrets (never commit to a public repo)
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+*.gpg
+*.keystore
+*.jks
+.env
+
+# clangd / LSP
+# clangd compile database: generated per kernel tree with `make index`, carries
+# absolute machine-specific paths, so it is not committed (the .clangd config is).
+compile_commands.json
 kernel/compile_flags.txt
+.cache/
+.clangd/
 
+# Editor / code indexing
+*.swp
+*.swo
+*~
+.netrw*
+tags
+.tags*
 cscope.files
 cscope.out
 cscope.in.out
 cscope.po.out
 
-.cache/
+# Profiler and tracer output
 gmon.out
 perf.data
 perf.data.old
 uftrace.data/
 uftrace.data.old/
 
+# Core dumps (userspace test harnesses, if any)
+core
+core.*
+
+# OS files
 .DS_Store
 Thumbs.db
-*~
+
+# Python caches
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+
+# AI tool artifacts
+.agent/
+.agents/
+.aider*
+.augment/
+.claude/
+.cline/
+.codeium/
+.codex/
+.continue/
+.crush/
+.cursor/
+.devin/
+.factory/
+.gemini/
+.junie/
+.kiro/
+.mcp.json
+.opencode/
+.qwen/
+.roo/
+.roomodes
+.serena/
+.specstory/
+.windsurf/
+_agent/
+_agents/
+opencode.json
+opencode.jsonc
+.clinerules
+.cursorrules
+.github/copilot-instructions.md
+.github/instructions/
+.goosehints
+.hermes.md
+.roorules*
+.rules
+.windsurfrules
+AGENT.md
+AGENTS.local.md
+AGENTS.override.md
+CLAUDE.local.md
+CRUSH.local.md
+CRUSH.md
+HERMES.md
+QWEN.md
+WARP.md

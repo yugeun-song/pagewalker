@@ -14,6 +14,10 @@ KMSAN_SANITIZE := y
 UBSAN_SANITIZE := y
 GCOV_PROFILE := y
 KCOV_INSTRUMENT := y
-else ifndef CONFIG_DEBUG_INFO
+else ifeq ($(PROFILE),release)
+ifndef CONFIG_DEBUG_INFO
 ccflags-y += -g
+endif
+else
+$(error PROFILE takes debug or release, not '$(PROFILE)')
 endif
