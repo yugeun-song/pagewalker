@@ -41,10 +41,10 @@
 #include "report.h"
 
 #ifndef MAP_HUGETLB
-# define MAP_HUGETLB 0x40000
+#define MAP_HUGETLB 0x40000
 #endif
 #ifndef MAP_HUGE_SHIFT
-# define MAP_HUGE_SHIFT 26
+#define MAP_HUGE_SHIFT 26
 #endif
 
 static int gs_passed;
@@ -63,7 +63,7 @@ static void tally(int result)
     }
 }
 
-static int load_module(const char *const path)
+static int load_module(const char *path)
 {
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
@@ -79,7 +79,7 @@ static int load_module(const char *const path)
 }
 
 /* Best-effort hugetlb pool reservation; a size the arch can't back just fails. */
-static void reserve_pool(unsigned long kib, const char *const count)
+static void reserve_pool(unsigned long kib, const char *count)
 {
     char path[128];
 
@@ -109,7 +109,7 @@ static int compute_log2_size(unsigned long long size)
  * Command 1: walk one process VA (our own). Returns 0 and fills *mut_out on a
  * completed walk, or a negative -errno if the ioctl itself failed.
  */
-static int walk_vaddr(struct pagewalker_result *const mut_out, unsigned long long vaddr)
+static int walk_vaddr(struct pagewalker_result *mut_out, unsigned long long vaddr)
 {
     struct pagewalker_request req;
 
@@ -138,7 +138,7 @@ static int walk_vaddr(struct pagewalker_result *const mut_out, unsigned long lon
  * base granule, walk it, and verify the reported page_size and the physical
  * read-back of that sentinel. 0 = PASS, 1 = FAIL, 2 = SKIP.
  */
-static int run_size_case(const char *const name, unsigned long long size, int huge_shift)
+static int run_size_case(const char *name, unsigned long long size, int huge_shift)
 {
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 
@@ -358,7 +358,7 @@ static void report_environment(void)
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     if (region != MAP_FAILED) {
-        struct pagewalker_result info;
+        struct pagewalker_result info = { 0 };
 
         *(volatile unsigned long *)region = 1;
         if (walk_vaddr(&info, (unsigned long long)((uintptr_t)region)) == 0 &&

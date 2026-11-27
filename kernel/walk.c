@@ -18,7 +18,7 @@
 #include <linux/uaccess.h>
 #include <linux/version.h>
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 4, 0)
-# include <linux/hugetlb_inline.h>
+#include <linux/hugetlb_inline.h>
 #endif
 
 #include "arch.h"
@@ -38,7 +38,7 @@
  * Linux 7.4 removed linux/hugetlb_inline.h and renamed is_vm_hugetlb_page() to
  * vma_is_hugetlb() in linux/mm.h.
  */
-static bool pw_vma_is_hugetlb(const struct vm_area_struct *const vma)
+static bool pw_vma_is_hugetlb(const struct vm_area_struct *vma)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
 	return vma_is_hugetlb(vma);
@@ -62,7 +62,7 @@ static bool is_entry_present(u64 entry_val)
  * bits, e.g. va[15:12] of a riscv 64K NAPOT page). base_phys_raw is the leaf
  * entry's frame base (PFN_PHYS(*_pfn) or the arch table-phys extractor).
  */
-static void set_leaf(struct pagewalker_result *const mut_res, unsigned long vaddr,
+static void set_leaf(struct pagewalker_result *mut_res, unsigned long vaddr,
 		     u64 base_phys_raw, u64 size, u32 level, bool is_contiguous)
 {
 	u64 mask = size - 1;
@@ -78,7 +78,7 @@ static void set_leaf(struct pagewalker_result *const mut_res, unsigned long vadd
 
 static struct folio *pw_pin_frame(u64 phys)
 {
-	struct page *const page = pfn_to_online_page(PHYS_PFN(phys));
+	struct page *page = pfn_to_online_page(PHYS_PFN(phys));
 	if (page == NULL) {
 		return NULL;
 	}
@@ -97,7 +97,7 @@ static struct folio *pw_pin_frame(u64 phys)
 	}
 }
 
-static void pw_unpin(struct folio **const mut_pin)
+static void pw_unpin(struct folio **mut_pin)
 {
 	if (*mut_pin != NULL) {
 		folio_put(*mut_pin);
@@ -105,7 +105,7 @@ static void pw_unpin(struct folio **const mut_pin)
 	}
 }
 
-static bool pw_is_range_pinned(const struct folio *const pin_nullable, u64 phys, size_t len)
+static bool pw_is_range_pinned(const struct folio *pin_nullable, u64 phys, size_t len)
 {
 	if (pin_nullable == NULL) {
 		return false;
@@ -120,8 +120,8 @@ static bool pw_is_range_pinned(const struct folio *const pin_nullable, u64 phys,
  * Safe Physical Memory Reader
  * Validates memory presence and performs fault-tolerant reading.
  */
-static void read_physical_content(struct pagewalker_result *const mut_res,
-				  const struct folio *const pin_nullable, bool needs_pin)
+static void read_physical_content(struct pagewalker_result *mut_res,
+				  const struct folio *pin_nullable, bool needs_pin)
 {
 	/*
 	 * pin_nullable is the folio reference the walk took on this frame while
@@ -152,7 +152,7 @@ static void read_physical_content(struct pagewalker_result *const mut_res,
 		return;
 	}
 
-	const void *const kaddr = phys_to_virt(mut_res->final_phys_addr);
+	const void *kaddr = phys_to_virt(mut_res->final_phys_addr);
 
 	/*
 	 * Fault-tolerant read: copy_from_kernel_nofault() probes the address
@@ -184,7 +184,7 @@ static u64 read_entry_phys(unsigned long slot_phys)
 }
 
 /* Record the arch-global walk geometry (level count, page size, VA width). */
-static void pw_set_geometry(struct pagewalker_result *const mut_res)
+static void pw_set_geometry(struct pagewalker_result *mut_res)
 {
 	mut_res->paging_level = pw_arch_get_paging_level();
 	mut_res->page_shift = PAGE_SHIFT;
@@ -205,9 +205,9 @@ static void pw_set_geometry(struct pagewalker_result *const mut_res)
  * its read. The caller must set mut_res->target_vaddr and the geometry, and (for
  * a process walk) hold mmap_read_lock(mm) across the call.
  */
-static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
-				  struct folio **const mut_pin,
-				  struct mm_struct *const mut_mm_nullable, pgd_t *const pgd_root)
+static const char *pw_walk_levels(struct pagewalker_result *mut_res,
+				  struct folio **mut_pin,
+				  struct mm_struct *mut_mm_nullable, pgd_t *pgd_root)
 {
 	unsigned long vaddr = pw_arch_untag_addr(mut_res->target_vaddr);
 	bool is_hugetlb = false;
@@ -228,7 +228,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 	 * tables, so it skips this.
 	 */
 	if (mut_mm_nullable != NULL) {
-		const struct vm_area_struct *const vma = find_vma(mut_mm_nullable, vaddr);
+		const struct vm_area_struct *vma = find_vma(mut_mm_nullable, vaddr);
 
 		if (vma == NULL || vaddr < vma->vm_start) {
 			return "no VMA covers this address";
@@ -244,7 +244,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 
 	mut_res->pgd_idx = pgd_index(vaddr);
 
-	pgd_t *const pgd = pgd_root + pgd_index(vaddr);
+	pgd_t *pgd = pgd_root + pgd_index(vaddr);
 	pgd_t pgde = pgdp_get(pgd);
 
 	mut_res->pgd_base_phys = virt_to_phys(pgd_root);
@@ -258,7 +258,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 
 	mut_res->p4d_idx = p4d_index(vaddr);
 
-	p4d_t *const p4d = pw_get_p4d_slot(pgd, vaddr);
+	p4d_t *p4d = pw_get_p4d_slot(pgd, vaddr);
 	p4d_t p4de = p4dp_get(p4d);
 
 	/*
@@ -311,7 +311,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 
 	mut_res->pud_idx = pud_index(vaddr);
 
-	pud_t *const pud = pw_get_pud_slot(p4d, vaddr);
+	pud_t *pud = pw_get_pud_slot(p4d, vaddr);
 	pud_t pude = pudp_get(pud);
 
 	if (mut_res->paging_level >= PAGING_LEVEL_4) {
@@ -367,7 +367,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 
 	mut_res->pmd_idx = pmd_index(vaddr);
 
-	pmd_t *const pmd = pmd_offset(pud, vaddr);
+	pmd_t *pmd = pmd_offset(pud, vaddr);
 	pmd_t pmde = pmdp_get_lockless(pmd);
 
 	mut_res->pmd_base_phys = pw_arch_extract_table_phys(pud_val(pude));
@@ -437,7 +437,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 		 * that serialises a zap of this PTE. 64-bit arches have no highmem,
 		 * so pte_offset_kernel() needs no kmap.
 		 */
-		spinlock_t *const pmd_ptl = pmd_lock(mut_mm_nullable, pmd);
+		spinlock_t *pmd_ptl = pmd_lock(mut_mm_nullable, pmd);
 
 		pmde = pmdp_get(pmd);
 		if (pmd_none(pmde) != 0 || pmd_leaf(pmde) || pmd_bad(pmde) != 0) {
@@ -445,13 +445,13 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 			return "PMD changed during walk (collapse race)";
 		}
 
-		spinlock_t *const ptl = pte_lockptr(mut_mm_nullable, pmd);
+		spinlock_t *ptl = pte_lockptr(mut_mm_nullable, pmd);
 
 		if (ptl != pmd_ptl) {
 			spin_lock_nested(ptl, SINGLE_DEPTH_NESTING);
 		}
 
-		pte_t *const pte = pte_offset_kernel(pmd, vaddr);
+		pte_t *pte = pte_offset_kernel(pmd, vaddr);
 
 		pte_entry = ptep_get(pte);
 		/* Read back the PTE slot while the lock still pins the table. */
@@ -466,7 +466,7 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
 		spin_unlock(pmd_ptl);
 	} else {
 		/* Kernel walk: no collapse race, so read the leaf table directly. */
-		pte_t *const pte = pte_offset_kernel(pmd, vaddr);
+		pte_t *pte = pte_offset_kernel(pmd, vaddr);
 
 		pte_entry = ptep_get(pte);
 		mut_res->pte_readback = read_entry_phys(mut_res->pte_base_phys +
@@ -514,9 +514,9 @@ static const char *pw_walk_levels(struct pagewalker_result *const mut_res,
  * no mm lock. Kernel mappings for text / rodata / linear map / page tables are
  * stable, so this is safe; a bogus address folds to an empty entry and stops.
  */
-static int perform_kernel_walk(struct pagewalker_result *const mut_res)
+static int perform_kernel_walk(struct pagewalker_result *mut_res)
 {
-	pgd_t *const root = pw_arch_get_kernel_pgd();
+	pgd_t *root = pw_arch_get_kernel_pgd();
 
 	pw_set_geometry(mut_res);
 
@@ -535,7 +535,7 @@ static int perform_kernel_walk(struct pagewalker_result *const mut_res)
 	}
 
 	struct folio *pin;
-	const char *const reason = pw_walk_levels(mut_res, &pin, NULL, root);
+	const char *reason = pw_walk_levels(mut_res, &pin, NULL, root);
 
 	pw_unpin(&pin);
 
@@ -561,7 +561,7 @@ static bool is_system_ram(u64 phys)
 	return page_is_ram(PHYS_PFN(phys)) != 0;
 }
 
-int perform_page_walk(struct pagewalker_result *const mut_res, pid_t pid)
+int perform_page_walk(struct pagewalker_result *mut_res, pid_t pid)
 {
 	/* Validate the request before acquiring any process resources. */
 	if (pid <= 0 || (unsigned long)pid >= PID_MAX_LIMIT) {
@@ -606,7 +606,7 @@ int perform_page_walk(struct pagewalker_result *const mut_res, pid_t pid)
 	mmap_read_lock(mm);
 
 	struct folio *pin;
-	const char *const reason = pw_walk_levels(mut_res, &pin, mm, mm->pgd);
+	const char *reason = pw_walk_levels(mut_res, &pin, mm, mm->pgd);
 
 	if (mut_res->is_valid != 0) {
 		pr_info_ratelimited("pid %d vaddr 0x%lx -> phys 0x%llx [%s]\n",
@@ -634,7 +634,7 @@ int perform_page_walk(struct pagewalker_result *const mut_res, pid_t pid)
  * PW_READ_F_ALLOW_MMIO is set. mut_req->info is filled with the full walk of the
  * START address.
  */
-int perform_read(struct pagewalker_read_request *const mut_req)
+int perform_read(struct pagewalker_read_request *mut_req)
 {
 	bool is_kernel = (mut_req->flags & PW_READ_F_KERNEL) != 0;
 	struct mm_struct *mm = NULL;
@@ -732,7 +732,7 @@ int perform_read(struct pagewalker_read_request *const mut_req)
 	}
 
 	bool is_mmio_allowed = (mut_req->flags & PW_READ_F_ALLOW_MMIO) != 0;
-	u8 __user *const dst = (u8 __user *)((uintptr_t)mut_req->ubuf);
+	u8 __user *dst = (u8 __user *)((uintptr_t)mut_req->ubuf);
 
 	while (done < size) {
 		unsigned long cur = vaddr + done;

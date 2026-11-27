@@ -9,14 +9,14 @@
  * success, or: 1 = not found, 2 = resolved to 0 (kptr_restrict hides it),
  * 3 = /proc/kallsyms unreadable, 4 = malformed 0x address.
  */
-int resolve_ksym(unsigned long long *const mut_out, const char *const arg);
+int resolve_ksym(unsigned long long *mut_out, const char *arg);
 
 /*
  * Resolve a symbol name to a runtime address inside process `pid`, entirely in
  * userspace. Returns 0 on success, or fills mut_errbuf and returns non-zero
  * (1 = not resolvable, 2 = /proc/pid/maps unreadable).
  */
-int resolve_user_sym(unsigned long long *const mut_out, char *const mut_errbuf, size_t errbuf_size,
-                     unsigned int pid, const char *const name);
+int resolve_user_sym(unsigned long long *mut_out, char *mut_errbuf, size_t errbuf_size,
+                     unsigned int pid, const char *name);
 
 #endif /* USER_SYMBOLS_H */

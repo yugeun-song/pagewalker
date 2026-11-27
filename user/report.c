@@ -7,50 +7,52 @@
 
 #if defined(__x86_64__)
 /* x86-64 entry flags (low 12 + NX). Bit 7 is PS at PMD/PUD, PAT at PTE. */
-# define PTE_PRESENT (1ULL << 0)
-# define PTE_RW (1ULL << 1)
-# define PTE_USER (1ULL << 2)
-# define PTE_PWT (1ULL << 3)
-# define PTE_PCD (1ULL << 4)
-# define PTE_ACCESSED (1ULL << 5)
-# define PTE_DIRTY (1ULL << 6)
-# define PTE_PSE (1ULL << 7)
-# define PTE_GLOBAL (1ULL << 8)
-# define PTE_NX (1ULL << 63)
+#define PTE_PRESENT (1ULL << 0)
+#define PTE_RW (1ULL << 1)
+#define PTE_USER (1ULL << 2)
+#define PTE_PWT (1ULL << 3)
+#define PTE_PCD (1ULL << 4)
+#define PTE_ACCESSED (1ULL << 5)
+#define PTE_DIRTY (1ULL << 6)
+#define PTE_PSE (1ULL << 7)
+#define PTE_GLOBAL (1ULL << 8)
+#define PTE_NX (1ULL << 63)
 #elif defined(__aarch64__)
 /* arm64 stage-1 descriptor attributes (4KB granule). */
-# define A64_VALID (1ULL << 0)
-# define A64_TABLE (1ULL << 1) /* at PUD/PMD: 1=table, 0=block */
-# define A64_ATTRINDX_SHIFT 2
-# define A64_ATTRINDX_MASK (7ULL << 2) /* MAIR index */
-# define A64_USER (1ULL << 6) /* AP[1]: 1=EL0 accessible */
-# define A64_RDONLY (1ULL << 7) /* AP[2]: 1=read-only */
-# define A64_SH_SHIFT 8
-# define A64_SH_MASK (3ULL << 8) /* SH[1:0] shareability */
-# define A64_AF (1ULL << 10) /* Access Flag (~ x86 Accessed) */
-# define A64_NG (1ULL << 11) /* not-Global (inverse of x86 G) */
-# define A64_DBM (1ULL << 51) /* Dirty Bit Management */
-# define A64_CONT (1ULL << 52) /* Contiguous range */
-# define A64_PXN (1ULL << 53) /* Privileged eXecute Never */
-# define A64_UXN (1ULL << 54) /* User eXecute Never */
-# define A64_TABLE_PXN (1ULL << 59)
-# define A64_TABLE_UXN (1ULL << 60)
-# define A64_TABLE_AP_SHIFT 61
-# define A64_TABLE_AP_MASK (3ULL << 61)
-# define A64_TABLE_NS (1ULL << 63)
-#elif defined(__riscv)
+#define A64_VALID (1ULL << 0)
+#define A64_TABLE (1ULL << 1) /* at PUD/PMD: 1=table, 0=block */
+#define A64_ATTRINDX_SHIFT 2
+#define A64_ATTRINDX_MASK (7ULL << 2) /* MAIR index */
+#define A64_USER (1ULL << 6) /* AP[1]: 1=EL0 accessible */
+#define A64_RDONLY (1ULL << 7) /* AP[2]: 1=read-only */
+#define A64_SH_SHIFT 8
+#define A64_SH_MASK (3ULL << 8) /* SH[1:0] shareability */
+#define A64_AF (1ULL << 10) /* Access Flag (~ x86 Accessed) */
+#define A64_NG (1ULL << 11) /* not-Global (inverse of x86 G) */
+#define A64_DBM (1ULL << 51) /* Dirty Bit Management */
+#define A64_CONT (1ULL << 52) /* Contiguous range */
+#define A64_PXN (1ULL << 53) /* Privileged eXecute Never */
+#define A64_UXN (1ULL << 54) /* User eXecute Never */
+#define A64_TABLE_PXN (1ULL << 59)
+#define A64_TABLE_UXN (1ULL << 60)
+#define A64_TABLE_AP_SHIFT 61
+#define A64_TABLE_AP_MASK (3ULL << 61)
+#define A64_TABLE_NS (1ULL << 63)
+#elif defined(__riscv) && (__riscv_xlen == 64)
 /* riscv PTE flags: low 8 bits are V R W X U G A D; PPN starts at bit 10. */
-# define RV_V (1ULL << 0)
-# define RV_R (1ULL << 1)
-# define RV_W (1ULL << 2)
-# define RV_X (1ULL << 3)
-# define RV_U (1ULL << 4)
-# define RV_G (1ULL << 5)
-# define RV_A (1ULL << 6)
-# define RV_D (1ULL << 7)
-# define RV_PBMT_SHIFT 61
-# define RV_PBMT_MASK (3ULL << 61)
-# define RV_NAPOT (1ULL << 63)
+#define RV_V (1ULL << 0)
+#define RV_R (1ULL << 1)
+#define RV_W (1ULL << 2)
+#define RV_X (1ULL << 3)
+#define RV_U (1ULL << 4)
+#define RV_G (1ULL << 5)
+#define RV_A (1ULL << 6)
+#define RV_D (1ULL << 7)
+#define RV_PBMT_SHIFT 61
+#define RV_PBMT_MASK (3ULL << 61)
+#define RV_NAPOT (1ULL << 63)
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif /* defined(__x86_64__) */
 
 /* One address field: its bit range, short name, value and width in bits. */
@@ -74,7 +76,7 @@ struct level_info {
 };
 
 /* Append `text` to mut_out[pos], not exceeding cap; returns the new length. */
-static int append_str(char *const mut_out, int pos, int cap, const char *const text)
+static int append_str(char *mut_out, int pos, int cap, const char *text)
 {
     int i = 0;
 
@@ -87,8 +89,8 @@ static int append_str(char *const mut_out, int pos, int cap, const char *const t
     return pos;
 }
 
-static int __attribute__((format(printf, 3, 4))) append_formatted(char *const mut_out, int cap,
-                                                                  const char *const fmt, ...)
+static int __attribute__((format(printf, 3, 4))) append_formatted(char *mut_out, int cap,
+                                                                  const char *fmt, ...)
 {
     if (cap <= 0) {
         return 0;
@@ -110,8 +112,8 @@ static int __attribute__((format(printf, 3, 4))) append_formatted(char *const mu
 }
 
 /* One-line description of the root translation register for this arch. */
-static void describe_root_reg(char *const mut_out, size_t cap,
-                              const struct pagewalker_result *const res, int is_kernel)
+static void describe_root_reg(char *mut_out, size_t cap,
+                              const struct pagewalker_result *res, int is_kernel)
 {
 #if defined(__x86_64__)
     snprintf(mut_out, cap,
@@ -124,18 +126,27 @@ static void describe_root_reg(char *const mut_out, size_t cap,
         snprintf(mut_out, cap,
                  "TTBR0_EL1 = user (low-half) translation base; TTBR1_EL1 holds the kernel (high-half) base.");
     }
-#elif defined(__riscv)
-    int va_bits = 39;
+#elif defined(__riscv) && (__riscv_xlen == 64)
+    int va_bits;
 
     if (res->paging_level == PAGING_LEVEL_5) {
         va_bits = 57;
     } else if (res->paging_level == PAGING_LEVEL_4) {
         va_bits = 48;
+    } else if (res->paging_level == PAGING_LEVEL_3) {
+        va_bits = 39;
+    } else {
+        fprintf(stderr,
+                "pagewalker: unexpected RISC-V paging_level=%d (expected 3, 4, or 5)\n",
+                res->paging_level);
+        abort();
     }
     snprintf(mut_out, cap,
              "satp: MODE=Sv%d, root PPN=0x%llx (phys >> %u); one root for the whole address space.",
              va_bits, (unsigned long long)(res->root_table_phys >> res->page_shift),
              res->page_shift);
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif /* defined(__x86_64__) */
 }
 
@@ -144,8 +155,10 @@ static const char *get_root_reg_name(int is_kernel)
 {
 #if defined(__aarch64__)
     return (is_kernel != 0) ? "TTBR1_EL1" : "TTBR0_EL1";
-#else
+#elif defined(__x86_64__) || (defined(__riscv) && (__riscv_xlen == 64))
     return PW_ROOT_REG_NAME;
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif
 }
 
@@ -158,7 +171,7 @@ static const char *get_root_reg_name(int is_kernel)
  */
 #if defined(__x86_64__)
 
-static void decode_pte_flags(char *const mut_out, int cap, unsigned long long entry,
+static void decode_pte_flags(char *mut_out, int cap, unsigned long long entry,
                              int is_huge_capable, int is_pte)
 {
     int is_leaf = is_pte != 0 || (is_huge_capable != 0 && (entry & PTE_PSE) != 0);
@@ -196,7 +209,7 @@ static void decode_pte_flags(char *const mut_out, int cap, unsigned long long en
 
 #elif defined(__aarch64__)
 
-static void decode_pte_flags(char *const mut_out, int cap, unsigned long long entry,
+static void decode_pte_flags(char *mut_out, int cap, unsigned long long entry,
                              int is_huge_capable, int is_pte)
 {
     int len = 0;
@@ -259,9 +272,9 @@ static void decode_pte_flags(char *const mut_out, int cap, unsigned long long en
     }
 }
 
-#elif defined(__riscv)
+#elif defined(__riscv) && (__riscv_xlen == 64)
 
-static void decode_pte_flags(char *const mut_out, int cap, unsigned long long entry,
+static void decode_pte_flags(char *mut_out, int cap, unsigned long long entry,
                              int is_huge_capable, int is_pte)
 {
     int len = 0;
@@ -310,9 +323,11 @@ static void decode_pte_flags(char *const mut_out, int cap, unsigned long long en
     }
 }
 
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif /* defined(__x86_64__) */
 
-static void print_step(char *const mut_buf, int *const mut_offset, const char *const level_name,
+static void print_step(char *mut_buf, int *mut_offset, const char *level_name,
                        unsigned long long table_base, unsigned long long idx,
                        unsigned long long entry_val, unsigned long long readback,
                        int is_valid_entry, int is_huge_capable, int is_pte)
@@ -351,7 +366,7 @@ static void print_step(char *const mut_buf, int *const mut_offset, const char *c
                                         "  Flags       : %s\n", flags);
     }
 
-    const char *const status = (is_valid_entry != 0) ? "Valid (Present)" : "Not Present / Empty";
+    const char *status = (is_valid_entry != 0) ? "Valid (Present)" : "Not Present / Empty";
 
     *mut_offset += append_formatted(mut_buf + *mut_offset, BUFFER_SIZE - *mut_offset,
                                     "  Status      : %s\n\n", status);
@@ -362,8 +377,8 @@ static void print_step(char *const mut_buf, int *const mut_offset, const char *c
  * present; PUD appears at >= 4 levels, P4D only at 5. Returns the count and
  * fills mut_levels[] top-to-bottom.
  */
-static int select_levels(struct level_info *const mut_levels,
-                         const struct pagewalker_result *const res)
+static int select_levels(struct level_info *mut_levels,
+                         const struct pagewalker_result *res)
 {
     const struct level_info all[5] = {
         { "PGD", "Page Global Directory", res->pgd_idx, res->pgd_base_phys,
@@ -391,7 +406,7 @@ static int select_levels(struct level_info *const mut_levels,
 }
 
 /* Center `text` within `width` columns; any odd surplus leans to the right. */
-static const char *center(char *const mut_out, size_t out_size, int width, const char *const text)
+static const char *center(char *mut_out, size_t out_size, int width, const char *text)
 {
     int len = (int)strlen(text);
 
@@ -411,7 +426,7 @@ static const char *center(char *const mut_out, size_t out_size, int width, const
 }
 
 /* Fill `mut_out` with `count` copies of `fill_char`, NUL-terminated. */
-static const char *fill(char *const mut_out, int count, char fill_char)
+static const char *fill(char *mut_out, int count, char fill_char)
 {
     int i;
 
@@ -424,7 +439,7 @@ static const char *fill(char *const mut_out, int count, char fill_char)
 }
 
 /* Write the low `bit_count` bits of `val` as '0'/'1' characters, MSB first. */
-static void convert_bits_to_str(char *const mut_out, unsigned long long val, int bit_count)
+static void convert_bits_to_str(char *mut_out, unsigned long long val, int bit_count)
 {
     for (int i = 0; i < bit_count; ++i) {
         mut_out[i] = (((val >> (bit_count - 1 - i)) & 1ULL) != 0) ? '1' : '0';
@@ -434,7 +449,7 @@ static void convert_bits_to_str(char *const mut_out, unsigned long long val, int
 }
 
 /* Emit a "+---+---+" rule sized to the label column and `col_widths[]`. */
-static int emit_sep(char *const mut_buf, int offset, int label_width, const int *const col_widths,
+static int emit_sep(char *mut_buf, int offset, int label_width, const int *col_widths,
                     int column_count)
 {
     char dash[64];
@@ -451,8 +466,8 @@ static int emit_sep(char *const mut_buf, int offset, int label_width, const int 
 }
 
 /* Emit one "| label | cell | cell |" row with every cell centered. */
-static int emit_row(char *const mut_buf, int offset, const char *const label, int label_width,
-                    const char *const *const cells, const int *const col_widths, int column_count)
+static int emit_row(char *mut_buf, int offset, const char *label, int label_width,
+                    const char *const *cells, const int *col_widths, int column_count)
 {
     char centered[64];
 
@@ -467,7 +482,7 @@ static int emit_row(char *const mut_buf, int offset, const char *const label, in
 }
 
 /* Format a byte count as an exact binary-unit string (e.g. "2 MiB", "64 KiB"). */
-void format_human_size(char *const mut_out, size_t cap, unsigned long long bytes)
+void format_human_size(char *mut_out, size_t cap, unsigned long long bytes)
 {
     static const char *const s_units[] = { "B", "KiB", "MiB", "GiB", "TiB" };
     unsigned long long value = bytes;
@@ -498,7 +513,7 @@ const char *get_leaf_level_name(unsigned int level)
 }
 
 /* Render the full walk report into `mut_buf` (BUFFER_SIZE bytes); returns length. */
-int build_report(char *const mut_buf, const struct pagewalker_result *const res, unsigned int pid,
+int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned int pid,
                  int is_kernel_mode)
 {
     struct level_info levels[5];
@@ -518,7 +533,7 @@ int build_report(char *const mut_buf, const struct pagewalker_result *const res,
 
     if (res->is_valid != 0 && res->is_contiguous == 0 && res->mapping_level != PW_LEAF_PTE &&
         res->mapping_level != PW_LEAF_NONE) {
-        const char *const target = get_leaf_level_name(res->mapping_level);
+        const char *target = get_leaf_level_name(res->mapping_level);
         int leaf_index;
 
         for (leaf_index = 0; leaf_index < level_count; ++leaf_index) {

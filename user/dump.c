@@ -3,8 +3,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-
 /*
  * Decode one UTF-8 scalar at `bytes` (with `available` bytes left). Returns 1 and
  * sets *mut_code_point / *mut_len for a well-formed, complete, non-overlong,
@@ -12,8 +10,8 @@
  * sequence at the end of the buffer, a stray continuation byte, or an invalid
  * encoding).
  */
-static int decode_utf8(uint32_t *const mut_code_point, int *const mut_len,
-                       const unsigned char *const bytes, size_t available)
+static int decode_utf8(uint32_t *mut_code_point, int *mut_len,
+                       const unsigned char *bytes, size_t available)
 {
     if (available == 0) {
         *mut_len = 1;
@@ -157,7 +155,8 @@ static int compute_wcwidth(uint32_t code_point)
     }
 
     int low = 0;
-    int high = (int)ARRAY_SIZE(s_combining) - 1;
+    const size_t combining_count = sizeof(s_combining) / sizeof(s_combining[0]);
+    int high = (int)combining_count - 1;
 
     while (low <= high) { /* zero-width combining marks */
         int middle = (low + high) / 2;
@@ -196,11 +195,11 @@ static int compute_wcwidth(uint32_t code_point)
  * printable scalar occupies its true display width, unsafe scalars collapse to
  * '.', and every line is padded to the same 16 columns so the borders align.
  */
-void dump_bytes(FILE *const mut_out, const unsigned char *const bytes, size_t size, int is_cjk,
+void dump_bytes(FILE *mut_out, const unsigned char *bytes, size_t size, int is_cjk,
                 int cols, int group, int is_uppercase)
 {
-    const char *const offset_format = (is_uppercase != 0) ? "%08llX  " : "%08llx  ";
-    const char *const byte_format = (is_uppercase != 0) ? "%02X " : "%02x ";
+    const char *offset_format = (is_uppercase != 0) ? "%08llX  " : "%08llx  ";
+    const char *byte_format = (is_uppercase != 0) ? "%02X " : "%02x ";
     size_t skip = 0; /* CJK: leading bytes already consumed by a prior glyph */
 
     for (size_t offset = 0; offset < size; offset += (size_t)cols) {

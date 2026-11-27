@@ -13,8 +13,6 @@
 
 #include "read.h"
 
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-
 /*
  * Look one symbol up in an ELF64 object file. On success sets *mut_st_value (the
  * symbol's link-time address) and *mut_load_vaddr (the p_vaddr of the PT_LOAD
@@ -25,9 +23,9 @@
  * truly-missing symbol from an object it simply could not open. Returns 0 if the
  * symbol is absent or the file is not a usable ELF64 object.
  */
-static int find_elf_symbol(unsigned long long *const mut_st_value,
-                           unsigned long long *const mut_load_vaddr, int *const mut_has_opened,
-                           const char *const path, const char *const name)
+static int find_elf_symbol(unsigned long long *mut_st_value,
+                           unsigned long long *mut_load_vaddr, int *mut_has_opened,
+                           const char *path, const char *name)
 {
     *mut_has_opened = 0;
 
@@ -65,7 +63,7 @@ static int find_elf_symbol(unsigned long long *const mut_st_value,
     if (elf_header->e_phoff != 0 && elf_header->e_phnum != 0 &&
         elf_header->e_phoff <= file_size &&
         (size_t)elf_header->e_phnum * sizeof(Elf64_Phdr) <= file_size - elf_header->e_phoff) {
-        const Elf64_Phdr *const prog_headers = (const Elf64_Phdr *)(base + elf_header->e_phoff);
+        const Elf64_Phdr *prog_headers = (const Elf64_Phdr *)(base + elf_header->e_phoff);
 
         for (size_t i = 0; i < elf_header->e_phnum; ++i) {
             if (prog_headers[i].p_type == PT_LOAD && prog_headers[i].p_offset == 0) {
@@ -82,7 +80,7 @@ static int find_elf_symbol(unsigned long long *const mut_st_value,
     }
 
     {
-        const Elf64_Shdr *const sections = (const Elf64_Shdr *)(base + elf_header->e_shoff);
+        const Elf64_Shdr *sections = (const Elf64_Shdr *)(base + elf_header->e_shoff);
 
         /* Pass 0: SHT_SYMTAB (full table); pass 1: SHT_DYNSYM (fallback). */
         for (int pass = 0; pass < 2 && has_found == 0; ++pass) {
@@ -104,8 +102,8 @@ static int find_elf_symbol(unsigned long long *const mut_st_value,
                     continue;
                 }
 
-                const Elf64_Sym *const symbols = (const Elf64_Sym *)(base + sections[i].sh_offset);
-                const char *const strtab = (const char *)(base + sections[strtab_index].sh_offset);
+                const Elf64_Sym *symbols = (const Elf64_Sym *)(base + sections[i].sh_offset);
+                const char *strtab = (const char *)(base + sections[strtab_index].sh_offset);
                 size_t strtab_size = sections[strtab_index].sh_size;
                 size_t symbol_count = sections[i].sh_size / sizeof(Elf64_Sym);
 
@@ -147,7 +145,7 @@ out_unmap:
  * success, or: 1 = not found, 2 = resolved to 0 (kptr_restrict hides it from a
  * non-privileged reader), 3 = /proc/kallsyms unreadable, 4 = malformed 0x addr.
  */
-int resolve_ksym(unsigned long long *const mut_out, const char *const arg)
+int resolve_ksym(unsigned long long *mut_out, const char *arg)
 {
     if (arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X')) {
         return (parse_vaddr(mut_out, arg) == 0) ? 0 : 4;
@@ -197,8 +195,8 @@ int resolve_ksym(unsigned long long *const mut_out, const char *const arg)
  * symbol and cannot be resolved. Returns 0 on success, or fills mut_errbuf and
  * returns non-zero (1 = not resolvable, 2 = /proc/pid/maps unreadable).
  */
-int resolve_user_sym(unsigned long long *const mut_out, char *const mut_errbuf, size_t errbuf_size,
-                     unsigned int pid, const char *const name)
+int resolve_user_sym(unsigned long long *mut_out, char *mut_errbuf, size_t errbuf_size,
+                     unsigned int pid, const char *name)
 {
     char maps_path[64];
 
@@ -258,7 +256,7 @@ int resolve_user_sym(unsigned long long *const mut_out, char *const mut_errbuf, 
         if (i < seen_count) {
             continue;
         }
-        if (seen_count < ARRAY_SIZE(seen)) {
+        if (seen_count < sizeof(seen) / sizeof(seen[0])) {
             snprintf(seen[seen_count], sizeof(seen[0]), "%s", path);
             ++seen_count;
         }

@@ -38,7 +38,7 @@ const char *describe_stop_reason(unsigned int code)
  * KiB/MiB/GiB) suffix multiplies by a power of 1024. A leading sign, an empty
  * string, trailing junk, or an overflow is rejected.
  */
-int parse_size(unsigned long long *const mut_out, const char *const text_nullable)
+int parse_size(unsigned long long *mut_out, const char *text_nullable)
 {
     if (text_nullable == NULL || text_nullable[0] == '\0' || text_nullable[0] == '-' ||
         text_nullable[0] == '+' || isspace((unsigned char)text_nullable[0]) != 0) {
@@ -107,7 +107,7 @@ int parse_size(unsigned long long *const mut_out, const char *const text_nullabl
  * always taken it. A leading sign or empty string is rejected so "-1" is not
  * silently wrapped to ULLONG_MAX.
  */
-int parse_vaddr(unsigned long long *const mut_out, const char *const text_nullable)
+int parse_vaddr(unsigned long long *mut_out, const char *text_nullable)
 {
     if (text_nullable == NULL || text_nullable[0] == '\0' || text_nullable[0] == '-' ||
         text_nullable[0] == '+' || isspace((unsigned char)text_nullable[0]) != 0) {
@@ -126,8 +126,8 @@ int parse_vaddr(unsigned long long *const mut_out, const char *const text_nullab
     return 0;
 }
 
-int do_read(unsigned char *const mut_buf_nullable, unsigned long long *const mut_got,
-            unsigned int *const mut_stopped, struct pagewalker_result *const mut_info, int fd,
+int do_read(unsigned char *mut_buf_nullable, unsigned long long *mut_got,
+            unsigned int *mut_stopped, struct pagewalker_result *mut_info, int fd,
             int is_kernel, int is_mmio_allowed, unsigned int pid, unsigned long long start,
             unsigned long long size)
 {

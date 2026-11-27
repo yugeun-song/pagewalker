@@ -21,7 +21,7 @@
 #include "report.h"
 #include "symbols.h"
 
-static void print_usage(const char *const prog_name)
+static void print_usage(const char *prog_name)
 {
     fprintf(stderr,
             "Usage:\n"
@@ -243,7 +243,7 @@ int main(int argc, char *argv[])
          * own objects. Resolution and its failure live here, in the CLI - the
          * kernel only ever sees a (pid, address) pair.
          */
-        const char *const target = argv[optind + 1];
+        const char *target = argv[optind + 1];
         const char *digits = target;
         int is_hex = target[0] != '\0';
 

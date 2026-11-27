@@ -60,12 +60,12 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
 }
 
 /* x86 folds the upper levels inline, so the generic accessors are module-safe. */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *const pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
 {
 	return p4d_offset(pgd, addr);
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
 {
 	return pud_offset(p4d, addr);
 }
@@ -109,7 +109,7 @@ static inline u64 pw_arch_extract_table_phys(u64 entry_val)
  */
 static inline pgd_t *pw_arch_get_kernel_pgd(void)
 {
-# if defined(CONFIG_ARM64_PA_BITS_52)
+#if defined(CONFIG_ARM64_PA_BITS_52)
 	/*
 	 * Hard guard: on a 52-bit-PA kernel (FEAT_LPA / FEAT_LPA2) the pgd base's
 	 * high physical-address bits [51:48] are encoded in TTBR1 outside the
@@ -119,20 +119,20 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
 	 * is compile-time, so an ordinary 48-bit-PA kernel is unaffected.
 	 */
 	return NULL;
-# else
+#else
 	u64 ttbr1 = read_sysreg(ttbr1_el1);
 
 	return __va(ttbr1 & GENMASK_ULL(47, PAGE_SHIFT));
-# endif
+#endif
 }
 
 /* arm64 folds the upper levels inline, so the generic accessors are module-safe. */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *const pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
 {
 	return p4d_offset(pgd, addr);
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
 {
 	return pud_offset(p4d, addr);
 }
@@ -140,7 +140,7 @@ static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
 #elif defined(CONFIG_RISCV) && defined(CONFIG_64BIT)
 
 /* RV64 stores a 44-bit PPN in PTE bits [53:10]; the flags live in bits [9:0]. */
-# define PW_RISCV_PFN_MASK GENMASK_ULL(53, 10)
+#define PW_RISCV_PFN_MASK GENMASK_ULL(53, 10)
 
 /*
  * Linux 7.4 turned pgtable_l4_enabled and pgtable_l5_enabled from exported bool
@@ -149,20 +149,20 @@ static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
  */
 static inline bool pw_riscv_is_l4_enabled(void)
 {
-# if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
 	return pgtable_l4_enabled();
-# else
+#else
 	return pgtable_l4_enabled;
-# endif
+#endif
 }
 
 static inline bool pw_riscv_is_l5_enabled(void)
 {
-# if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
 	return pgtable_l5_enabled();
-# else
+#else
 	return pgtable_l5_enabled;
-# endif
+#endif
 }
 
 static inline int pw_arch_get_paging_level(void)
@@ -202,7 +202,7 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
  * inline). Replicate the kernel's exact runtime level-folding here using only
  * inline helpers and the pgtable_l4_enabled / pgtable_l5_enabled state.
  */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *const pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
 {
 	if (pw_riscv_is_l5_enabled()) {
 		return pgd_pgtable(pgdp_get(pgd)) + p4d_index(addr);
@@ -210,7 +210,7 @@ static inline p4d_t *pw_get_p4d_slot(pgd_t *const pgd, unsigned long addr)
 	return (p4d_t *)pgd;
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
 {
 	if (pw_riscv_is_l4_enabled()) {
 		return p4d_pgtable(p4dp_get(p4d)) + pud_index(addr);
@@ -219,7 +219,7 @@ static inline pud_t *pw_get_pud_slot(p4d_t *const p4d, unsigned long addr)
 }
 
 #else
-# error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif /* defined(CONFIG_X86_64) */
 
 /*
@@ -233,12 +233,14 @@ static inline bool pw_arch_is_addr_representable(unsigned long vaddr, unsigned i
 {
 #if defined(CONFIG_ARM64)
 	return (untagged_addr(vaddr) >> va_bits) == 0;
-#else
+#elif defined(CONFIG_X86_64) || (defined(CONFIG_RISCV) && defined(CONFIG_64BIT))
 	unsigned long mask = ~((1UL << va_bits) - 1); /* bits [va_bits, 63] */
 	unsigned long sign_bit = (vaddr >> (va_bits - 1)) & 1;
 	unsigned long upper = vaddr & mask;
 
 	return (sign_bit != 0) ? (upper == mask) : (upper == 0);
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif
 }
 
@@ -246,8 +248,10 @@ static inline unsigned long pw_arch_untag_addr(unsigned long vaddr)
 {
 #if defined(CONFIG_ARM64)
 	return untagged_addr(vaddr);
-#else
+#elif defined(CONFIG_X86_64) || (defined(CONFIG_RISCV) && defined(CONFIG_64BIT))
 	return vaddr;
+#else
+#error "pagewalker: unsupported architecture (need x86-64, arm64, or riscv64)"
 #endif
 }
 

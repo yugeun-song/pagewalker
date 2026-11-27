@@ -14,8 +14,7 @@ Cpp11BracedListStyle: Block
 AlignTrailingComments:
     Kind: Never
 AlignEscapedNewlines: Left
-IndentPPDirectives: AfterHash
-PPIndentWidth: 1
+IndentPPDirectives: None
 IncludeBlocks: Regroup
 IncludeCategories:
     - Regex: '^<readline/'
