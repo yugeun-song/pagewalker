@@ -73,16 +73,3 @@ more strictly as the project grows.
   the structure lacks a needed function or blocks a required extension,
   you may propose a substantial refactoring. Carry it out only after the
   user explicitly approves it.
-
-## 6. Fail fast at dead ends
-
-When a dispatch enumerates a closed set of cases — across preprocessor
-branches (`#if`/`#elif`), C control flow (`if`/`else if`, `switch`), build
-scripts (CMake, Make), or helper scripts — do not end the chain at
-`else if` or omit `default`. Terminate it with an explicit `else` or
-`default` branch that logs or prints the diagnostic context (the offending
-value, state, or configuration) and fails immediately (`#error`, `abort`,
-non-zero exit, or `FATAL_ERROR`). Crashing clearly with the cause is
-better than continuing in an undefined or half-working state. Leave
-optional filters and binary feature toggles out of this rule when falling
-through is the intended normal path.
