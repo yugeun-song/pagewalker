@@ -1,6 +1,8 @@
 BasedOnStyle: LLVM
 IndentWidth: 4
 ColumnLimit: 0
+BreakBeforeTernaryOperators: false
+ContinuationIndentWidth: 0
 BreakBeforeBraces: Custom
 BraceWrapping:
     AfterFunction: true

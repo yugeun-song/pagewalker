@@ -2,11 +2,12 @@ BasedOnStyle: LLVM
 IndentWidth: 8
 UseTab: Always
 TabWidth: 8
-ContinuationIndentWidth: 8
+ContinuationIndentWidth: 0
 ColumnLimit: 0
 BreakBeforeBraces: Custom
 BraceWrapping:
     AfterFunction: true
+BreakBeforeTernaryOperators: false
 InsertBraces: true
 AllowShortFunctionsOnASingleLine:
     Empty: false
