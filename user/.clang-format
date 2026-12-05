@@ -3,6 +3,7 @@ IndentWidth: 4
 ColumnLimit: 0
 BreakBeforeTernaryOperators: false
 ContinuationIndentWidth: 0
+BracedInitializerIndentWidth: 4
 BreakBeforeBraces: Custom
 BraceWrapping:
     AfterFunction: true
