@@ -193,7 +193,7 @@ static void pw_set_geometry(struct pagewalker_result *mut_res)
 
 /*
  * Architecture-neutral core of the walk, rooted at an explicit pgd table rather
- * than at an mm. `pgd_root` is mm->pgd for a process walk and the kernel root
+ * than at an mm. `mut_pgd_root` is mm->pgd for a process walk and the kernel root
  * (pw_arch_get_kernel_pgd()) for a kernel walk. `mut_mm_nullable` is non-NULL only
  * for a process walk: it is used to take the page-table locks under which the
  * leaf is validated and its frame pinned (the PTE-level lock also blocks a
@@ -207,7 +207,7 @@ static void pw_set_geometry(struct pagewalker_result *mut_res)
  */
 static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 				  struct folio **mut_pin,
-				  struct mm_struct *mut_mm_nullable, pgd_t *pgd_root)
+				  struct mm_struct *mut_mm_nullable, pgd_t *mut_pgd_root)
 {
 	unsigned long vaddr = pw_arch_untag_addr(mut_res->target_vaddr);
 	bool is_hugetlb = false;
@@ -240,14 +240,14 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 	 * Root page-table base = the value programmed into the arch root
 	 * translation register (CR3 / TTBR0_EL1|TTBR1_EL1 / satp.PPN<<PAGE_SHIFT).
 	 */
-	mut_res->root_table_phys = virt_to_phys(pgd_root);
+	mut_res->root_table_phys = virt_to_phys(mut_pgd_root);
 
 	mut_res->pgd_idx = pgd_index(vaddr);
 
-	pgd_t *pgd = pgd_root + pgd_index(vaddr);
+	pgd_t *pgd = mut_pgd_root + pgd_index(vaddr);
 	pgd_t pgde = pgdp_get(pgd);
 
-	mut_res->pgd_base_phys = virt_to_phys(pgd_root);
+	mut_res->pgd_base_phys = virt_to_phys(mut_pgd_root);
 	mut_res->pgd_val = pgd_val(pgde);
 	mut_res->pgd_readback = read_entry_phys(mut_res->pgd_base_phys +
 						(mut_res->pgd_idx * ENTRY_SIZE));

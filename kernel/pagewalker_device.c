@@ -66,8 +66,8 @@ _Static_assert(offsetof(struct pagewalker_read_request, stopped) == 40, "pagewal
 _Static_assert(offsetof(struct pagewalker_read_request, pad) == 44, "pagewalker ABI layout");
 _Static_assert(offsetof(struct pagewalker_read_request, info) == 48, "pagewalker ABI layout");
 
-static int pagewalker_open(struct inode *inode, struct file *file);
-static long pagewalker_handle_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+static int pagewalker_open(struct inode *mut_inode, struct file *mut_file);
+static long pagewalker_handle_ioctl(struct file *mut_file, unsigned int cmd, unsigned long arg);
 
 static const struct file_operations gs_pagewalker_fops = {
 	.owner = THIS_MODULE,
@@ -147,12 +147,12 @@ out_free_req:
 	return ret;
 }
 
-static int pagewalker_open(struct inode *inode, struct file *file)
+static int pagewalker_open(struct inode *mut_inode, struct file *mut_file)
 {
 	return (capable(CAP_SYS_RAWIO)) ? 0 : -EPERM;
 }
 
-static long pagewalker_handle_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+static long pagewalker_handle_ioctl(struct file *mut_file, unsigned int cmd, unsigned long arg)
 {
 	if (!capable(CAP_SYS_RAWIO)) {
 		return -EPERM;

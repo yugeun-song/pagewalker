@@ -60,14 +60,14 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
 }
 
 /* x86 folds the upper levels inline, so the generic accessors are module-safe. */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *mut_pgd, unsigned long addr)
 {
-	return p4d_offset(pgd, addr);
+	return p4d_offset(mut_pgd, addr);
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *mut_p4d, unsigned long addr)
 {
-	return pud_offset(p4d, addr);
+	return pud_offset(mut_p4d, addr);
 }
 
 #elif defined(CONFIG_ARM64)
@@ -127,14 +127,14 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
 }
 
 /* arm64 folds the upper levels inline, so the generic accessors are module-safe. */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *mut_pgd, unsigned long addr)
 {
-	return p4d_offset(pgd, addr);
+	return p4d_offset(mut_pgd, addr);
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *mut_p4d, unsigned long addr)
 {
-	return pud_offset(p4d, addr);
+	return pud_offset(mut_p4d, addr);
 }
 
 #elif defined(CONFIG_RISCV) && defined(CONFIG_64BIT)
@@ -202,20 +202,20 @@ static inline pgd_t *pw_arch_get_kernel_pgd(void)
  * inline). Replicate the kernel's exact runtime level-folding here using only
  * inline helpers and the pgtable_l4_enabled / pgtable_l5_enabled state.
  */
-static inline p4d_t *pw_get_p4d_slot(pgd_t *pgd, unsigned long addr)
+static inline p4d_t *pw_get_p4d_slot(pgd_t *mut_pgd, unsigned long addr)
 {
 	if (pw_riscv_is_l5_enabled()) {
-		return pgd_pgtable(pgdp_get(pgd)) + p4d_index(addr);
+		return pgd_pgtable(pgdp_get(mut_pgd)) + p4d_index(addr);
 	}
-	return (p4d_t *)pgd;
+	return (p4d_t *)mut_pgd;
 }
 
-static inline pud_t *pw_get_pud_slot(p4d_t *p4d, unsigned long addr)
+static inline pud_t *pw_get_pud_slot(p4d_t *mut_p4d, unsigned long addr)
 {
 	if (pw_riscv_is_l4_enabled()) {
-		return p4d_pgtable(p4dp_get(p4d)) + pud_index(addr);
+		return p4d_pgtable(p4dp_get(mut_p4d)) + pud_index(addr);
 	}
-	return (pud_t *)p4d;
+	return (pud_t *)mut_p4d;
 }
 
 #else
