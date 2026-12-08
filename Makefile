@@ -78,6 +78,9 @@ EXTRA_HELP_VARIABLES := \
 	'  ARCH=<arch>            module target architecture (default: from KDIR)' \
 	'  CROSS_COMPILE=, LLVM=  module toolchain (default: from KDIR)'
 
+EXTRA_COMPLETION_GOALS := kernel user module-debug module-release module-compdb
+EXTRA_COMPLETION_OPTIONS := KDIR= KVER= ARCH= KBUILD_MODPOST_WARN=0 KBUILD_MODPOST_WARN=1
+
 include build.mk
 
 ifndef MK_SEQUENTIAL

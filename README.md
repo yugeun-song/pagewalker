@@ -30,6 +30,11 @@ Kbuild keeps its working files in `kernel/`.
 
 ## Build and run
 
+Run `source scripts/shell-completion.sh` in Bash or Zsh from the repository,
+then use Tab after `make` for goals, build targets and options such as
+`PROFILE=`. Use `make help` for command descriptions.
+
+
 ```bash
 make                                              # module (debug) + CLI & selftest (debug, sanitize)
 make release                                      # release module (.ko.debug split) + release CLI/selftest
