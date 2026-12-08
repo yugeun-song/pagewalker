@@ -17,19 +17,30 @@ $(error KBUILD_MODPOST_WARN takes 0 or 1, not '$(KBUILD_MODPOST_WARN)')
 endif
 endif
 
-KVER ?= $(shell uname -r)
-ifeq ($(origin KDIR),undefined)
-KDIR := /lib/modules/$(KVER)/build
-ifeq ($(wildcard $(KDIR)/Makefile),)
-KDIR := $(lastword $(shell ls -d /lib/modules/*/build 2> /dev/null | sort -V))
+HOST_KVER := $(shell uname -r)
+KVER_AUTO := $(if $(filter undefined,$(origin KVER)),yes)
+KDIR_AUTO := $(if $(filter undefined,$(origin KDIR)),yes)
+KVER ?= $(HOST_KVER)
+KDIR ?= /lib/modules/$(KVER)/build
+KERNEL_RELEASE := $(KVER)
+ifeq ($(KVER_AUTO),yes)
+ifeq ($(KDIR_AUTO),)
+KERNEL_RELEASE :=
 endif
 endif
+KERNEL_NATIVE := $(and $(KDIR_AUTO),$(KVER_AUTO))
 KDIR_SYMLINK_DIRS ?= /usr/src
 ifneq ($(filter all debug release kernel index compdb module-debug module-release module-compdb,$(or $(MAKECMDGOALS),all)),)
+ifeq ($(wildcard $(KDIR)/Makefile),)
+$(error no kernel build tree at $(KDIR) for $(or $(KERNEL_RELEASE),the requested target). Install the matching kernel headers or name KDIR=)
+endif
 KDIR_INFO := $(shell \
 	python3 kernel/check-kernel-tree.py check --min-version 6.0 --arch '$(ARCH)' \
 	    --supported-arches x86,arm64,riscv --require-64bit \
-	    --cross '$(CROSS_COMPILE)' --llvm '$(LLVM)' --cc '' '$(KDIR)')
+	    --cross '$(CROSS_COMPILE)' --llvm '$(LLVM)' \
+	    --cc '$(if $(filter-out default undefined,$(origin CC)),$(CC))' \
+	    --ld '$(if $(filter-out default undefined,$(origin LD)),$(LD))' \
+	    --release '$(KERNEL_RELEASE)' $(if $(KERNEL_NATIVE),--native) '$(KDIR)')
 ifneq ($(.SHELLSTATUS),0)
 $(error $(KDIR_INFO))
 endif
@@ -47,11 +58,12 @@ endif
 EXTRA_SYMBOLS = $(if $(filter vmlinux,$(call kinfo,symvers)),\
 	KBUILD_EXTRA_SYMBOLS='$(KDIR)/vmlinux.symvers')
 KLLVM_CC = $(filter %/,$(LLVM))clang$(filter -%,$(LLVM))
-KCC = $(or $(call kinfo,cc),$(if $(LLVM),$(KLLVM_CC),$(CROSS_COMPILE)gcc))
+KCC = $(or $(if $(filter-out default undefined,$(MK_CC_ORIGIN)),$(CC)),$(call kinfo,cc),$(if $(filter-out 0,$(LLVM)),$(KLLVM_CC),$(CROSS_COMPILE)gcc))
 MODULE_TOOLCHAIN = \
 	$(if $(ARCH),ARCH='$(ARCH)') \
 	$(if $(CROSS_COMPILE),CROSS_COMPILE='$(CROSS_COMPILE)') \
-	$(if $(LLVM),LLVM='$(LLVM)') CC='$(KCC)'
+	$(if $(LLVM),LLVM='$(filter-out 0,$(LLVM))') CC='$(KCC)' \
+	$(if $(filter-out default undefined,$(origin LD)),LD='$(LD)')
 KTARGET = $(KDIR) (ARCH=$(ARCH)$(if $(CROSS_COMPILE), CROSS_COMPILE=$(CROSS_COMPILE))$(if \
 	$(LLVM), LLVM=$(LLVM)))
 KMAKE = $(MAKE) -C kernel KDIR='$(KDIR)' $(MODULE_TOOLCHAIN) $(EXTRA_SYMBOLS)
@@ -74,7 +86,7 @@ EXTRA_HELP_GOALS := \
 	'  kernel        the kernel module with the PROFILE flags (Kbuild and kernel/profile.mk)' \
 	'  user          the user programs with the PROFILE flags'
 EXTRA_HELP_VARIABLES := \
-	'  KDIR=<dir>             kernel build tree (default: running kernel, else newest)' \
+	'  KDIR=<dir>             kernel build tree (default: running kernel)' \
 	'  ARCH=<arch>            module target architecture (default: from KDIR)' \
 	'  CROSS_COMPILE=, LLVM=  module toolchain (default: from KDIR)'
 

@@ -5,6 +5,7 @@ import glob
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -161,7 +162,7 @@ def configured(tree, found, want):
 
 def toolchain(tree, src, conf, arch, given):
     if any(given.values()):
-        return {k: v for k, v in given.items() if v}, []
+        return {k: v for k, v in given.items() if v and (k != 'llvm' or v != '0')}, []
     if conf.get('CONFIG_CC_IS_CLANG') == 'y':
         major = int(conf.get('CONFIG_CLANG_VERSION') or 0) // 10000
         tools = (
@@ -193,12 +194,47 @@ def toolchain(tree, src, conf, arch, given):
     fail(tree, f'it was built with {name}, and neither it nor {prefix}gcc is installed')
 
 
-def tool_versions(src, conf, tc):
+def tool_commands(tc):
     llvm = tc.get('llvm', '')
     prefix = llvm if llvm.endswith('/') else ''
     suffix = llvm if llvm.startswith('-') else ''
     cc = tc.get('cc') or (f'{prefix}clang{suffix}' if llvm else tc.get('cross', '') + 'gcc')
-    ld = f'{prefix}ld.lld{suffix}' if llvm else tc.get('cross', '') + 'ld'
+    ld = tc.get('ld') or (f'{prefix}ld.lld{suffix}' if llvm else tc.get('cross', '') + 'ld')
+    return cc, ld
+
+
+def verify_toolchain(tree, src, tc, arch):
+    cc, ld = tool_commands(tc)
+    try:
+        cc_words = shlex.split(cc)
+        ld_words = shlex.split(ld)
+    except ValueError as error:
+        fail(tree, f"invalid toolchain command: {error}")
+    if not cc_words or not shutil.which(cc_words[0]):
+        fail(tree, f'C compiler {cc!r} was not found. Select CC=, CROSS_COMPILE= or LLVM=')
+    if not ld_words or not shutil.which(ld_words[0]):
+        fail(tree, f'linker {ld!r} was not found. Install it or set LD=')
+    if run('sh', os.path.join(src, 'scripts', 'ld-version.sh'), *ld_words) is None:
+        fail(tree, f'{ld} did not pass the Kbuild linker check')
+    family = run('sh', os.path.join(src, 'scripts', 'cc-version.sh'), *cc_words)
+    if not family or family.split()[0] not in ('GCC', 'Clang'):
+        fail(tree, f'{cc} did not pass the Kbuild compiler check')
+    if family.startswith('GCC '):
+        triple = run(*cc_words, '-dumpmachine')
+        if not triple or not re.search(r'(?:^|-)linux(?:-|$)', triple):
+            fail(tree, f'{cc} reports {triple or "no target triple"} instead of a Linux target')
+        machine = triple.split('-')[0]
+        known = {
+            'x86': r'(?:x86_64|amd64|i[3-6]86)',
+            'arm64': r'(?:aarch64(?:_be)?|arm64)',
+            'riscv': r'riscv(?:32|64)',
+        }
+        if arch in known and not re.fullmatch(known[arch], machine):
+            fail(tree, f'Kbuild needs ARCH={arch}, but {cc} targets {triple}')
+
+
+def tool_versions(src, conf, tc):
+    cc, ld = tool_commands(tc)
     family = (
         'CONFIG_CLANG_VERSION' if conf.get('CONFIG_CC_IS_CLANG') == 'y' else 'CONFIG_GCC_VERSION'
     )
@@ -211,7 +247,7 @@ def tool_versions(src, conf, tc):
     differs = []
     compiler = "unknown"
     for name, script, tool, key in checks:
-        out = run('sh', os.path.join(src, 'scripts', script), tool)
+        out = run('sh', os.path.join(src, 'scripts', script), *shlex.split(tool))
         if name == "cc" and out:
             compiler = out.split()[0].lower()
         host = out.split()[-1] if out else 'none'
@@ -258,7 +294,7 @@ def check(opts):
     if not os.path.isfile(os.path.join(src, 'arch', base, 'Makefile')):
         fail(tree, f'arch/{base}/Makefile is missing')
     ref = reference(tree)
-    if opts.release and f'release={opts.release}' not in info:
+    if opts.release and 'kind=prepared' in info and f'release={opts.release}' not in info:
         fail(tree, f'it was built as {info[1]}, not release={opts.release}')
     if opts.elf not in ('', 'none', ref):
         fail(
@@ -267,13 +303,21 @@ def check(opts):
         )
     given = {'cross': opts.cross, 'llvm': opts.llvm, 'cc': opts.cc}
     tc, fallback = toolchain(tree, src, conf, base, given)
-    differs, compiler = tool_versions(src, conf, tc)
+    if opts.ld:
+        tc['ld'] = opts.ld
     is_64_bit = conf.get("CONFIG_64BIT") == "y"
     artifact_arch = {
         "x86": "x86_64" if is_64_bit else "i386",
         "arm64": "aarch64",
         "riscv": "riscv64" if is_64_bit else "riscv32",
     }.get(base, base)
+    if opts.native:
+        system = os.uname()
+        host_arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(system.machine, system.machine)
+        if system.sysname != 'Linux' or artifact_arch != host_arch:
+            fail(tree, f'target is {artifact_arch}-linux and host is {host_arch}-{system.sysname.lower()}')
+    verify_toolchain(tree, src, tc, base)
+    differs, compiler = tool_versions(src, conf, tc)
     digest = hashlib.sha1(
         tree.encode() + b'\0' + (read(os.path.join(tree, '.config')) or '').encode()
     )
@@ -320,9 +364,10 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('check')
     c.add_argument('--min-version', required=True)
-    for flag in ('--arch', '--cross', '--llvm', '--cc', '--release', '--elf', '--supported-arches'):
+    for flag in ('--arch', '--cross', '--llvm', '--cc', '--ld', '--release', '--elf', '--supported-arches'):
         c.add_argument(flag, default='')
     c.add_argument('--require-64bit', action='store_true')
+    c.add_argument('--native', action='store_true')
     c.add_argument('tree')
     e = sub.add_parser('elf')
     e.add_argument('kdir')
