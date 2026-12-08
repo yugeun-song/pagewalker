@@ -25,7 +25,7 @@ KDIR := $(lastword $(shell ls -d /lib/modules/*/build 2> /dev/null | sort -V))
 endif
 endif
 KDIR_SYMLINK_DIRS ?= /usr/src
-ifneq ($(filter all debug release kernel index compdb,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(filter all debug release kernel index compdb module-debug module-release module-compdb,$(or $(MAKECMDGOALS),all)),)
 KDIR_INFO := $(shell \
 	python3 kernel/check-kernel-tree.py check --min-version 6.0 --arch '$(ARCH)' \
 	    --supported-arches x86,arm64,riscv --require-64bit \
@@ -84,22 +84,27 @@ ifndef MK_SEQUENTIAL
 
 .PHONY: kernel user module-debug module-release module-compdb module-clean module-clean-index
 
+module_output = $(BIN_DIR)/$(call kinfo,artifactarch)-linux-$(call kinfo,compiler)/modules/$(1)/$(call kinfo,release)
+
 kernel: module-$(PROFILE)
 
 user: $(foreach p,$(PROGRAMS),$(call mk_bin,$(PROFILE),$(p)))
 	@echo "=> user ($(PROFILE)): $(call mk_count,$(PROGRAMS),program,programs)" \
-	    "in $(BIN_DIR)/$(MK_TARGET)-$(PROFILE)/"
+	    "in $(BIN_DIR)/$(MK_TARGET)/$(PROFILE)/"
 
 module-debug:
 	$(KMAKE) PROFILE=debug
 	@python3 kernel/check-kernel-tree.py elf '$(KDIR)' kernel/pagewalker.ko
-	@echo "=> debug module: kernel/pagewalker.ko for $(KTARGET)"
+	@install -Dm644 kernel/pagewalker.ko '$(call module_output,debug)/pagewalker.ko'
+	@echo "=> debug module: $(call module_output,debug)/pagewalker.ko for $(KTARGET)"
 	@$(if $(filter debug,$(PROFILE)),$(KREFRESH),:)
 
 module-release:
 	$(KMAKE) PROFILE=release
 	@python3 kernel/check-kernel-tree.py elf '$(KDIR)' kernel/pagewalker.ko
-	@echo "=> release module: kernel/pagewalker.ko and kernel/pagewalker.ko.debug" \
+	@install -Dm644 kernel/pagewalker.ko '$(call module_output,release)/pagewalker.ko'
+	@install -Dm644 kernel/pagewalker.ko.debug '$(call module_output,release)/pagewalker.ko.debug'
+	@echo "=> release module: $(call module_output,release)/pagewalker.ko and its debug symbols" \
 	    "for $(KTARGET)"
 	@$(if $(filter release,$(PROFILE)),$(KREFRESH),:)
 

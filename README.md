@@ -23,7 +23,10 @@ A Linux kernel module (`pagewalker.ko`) and user-space CLI (`pagewalkerctl`) tha
 | `Makefile`, `build.mk` | top-level build integrating Kbuild (`kernel/`) and shared user-space Make rules (`build.mk`) |
 | `scripts/` | `audit-binaries.py`, `check-column-limit.py` |
 
-The kernel module builds in `kernel/pagewalker.ko` (Kbuild convention). User binaries go to `bin/<arch>-linux-<cc>-<mode>/{pagewalkerctl,selftest}` and objects to `build/<target>/`.
+User binaries go to `bin/<arch>-linux-<cc>/<mode>/{pagewalkerctl,selftest}`
+and objects to `build/<target>/`. The module goes to
+`bin/<arch>-linux-<cc>/modules/<mode>/<kernel-release>/pagewalker.ko`.
+Kbuild keeps its working files in `kernel/`.
 
 ## Build and run
 
@@ -46,15 +49,15 @@ make help                                         # all goals and variables
   - **Release**: `-O2 -g -fexceptions`, stack/CFI hardening, `_FORTIFY_SOURCE=3`, PIE, full RELRO, and LTO.
 - **Kernel module (`kernel/profile.mk`)**:
   - **Debug**: `-DDEBUG -g3`, `-fno-inline -fno-optimize-sibling-calls -fno-builtin`, frame pointers, `-fstack-protector-all`, pattern stack init, per-module sanitizer switches, `W=1`.
-  - **Release**: kernel flags plus `-g`, splitting debug info into `kernel/pagewalker.ko.debug`.
+  - **Release**: kernel flags plus `-g`, with debug info in `pagewalker.ko.debug` beside the module.
 
 ### Usage
 
 Root and `CAP_SYS_RAWIO` are required (`/dev/pagewalker` is mode `0600`):
 
 ```bash
-PW=./bin/x86_64-linux-gcc-debug/pagewalkerctl
-sudo insmod kernel/pagewalker.ko
+PW=./bin/x86_64-linux-gcc/debug/pagewalkerctl
+sudo insmod "./bin/x86_64-linux-gcc/modules/debug/$(uname -r)/pagewalker.ko"
 sudo $PW <pid> <0xaddr|symbol> [size]       # inspect a process address space
 sudo $PW -k <symbol|0xaddr> [size]          # inspect the kernel address space
 sudo rmmod pagewalker

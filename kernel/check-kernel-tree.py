@@ -209,12 +209,15 @@ def tool_versions(src, conf, tc):
     if conf.get('CONFIG_RUST') == 'y':
         checks.append(('rustc', 'rustc-version.sh', 'rustc', 'CONFIG_RUSTC_VERSION'))
     differs = []
+    compiler = "unknown"
     for name, script, tool, key in checks:
         out = run('sh', os.path.join(src, 'scripts', script), tool)
+        if name == "cc" and out:
+            compiler = out.split()[0].lower()
         host = out.split()[-1] if out else 'none'
         if host != conf.get(key):
             differs.append(f'{name}:{conf.get(key) or "none"}>{host}')
-    return differs
+    return differs, compiler
 
 
 def check(opts):
@@ -264,7 +267,13 @@ def check(opts):
         )
     given = {'cross': opts.cross, 'llvm': opts.llvm, 'cc': opts.cc}
     tc, fallback = toolchain(tree, src, conf, base, given)
-    differs = tool_versions(src, conf, tc)
+    differs, compiler = tool_versions(src, conf, tc)
+    is_64_bit = conf.get("CONFIG_64BIT") == "y"
+    artifact_arch = {
+        "x86": "x86_64" if is_64_bit else "i386",
+        "arm64": "aarch64",
+        "riscv": "riscv64" if is_64_bit else "riscv32",
+    }.get(base, base)
     digest = hashlib.sha1(
         tree.encode() + b'\0' + (read(os.path.join(tree, '.config')) or '').encode()
     )
@@ -272,6 +281,8 @@ def check(opts):
         f'version={found}',
         f'arch={opts.arch or arch}',
         f'srcarch={base}',
+        f'artifactarch={artifact_arch}',
+        f'compiler={compiler}',
         f'src={src}',
         f'id={found}-{base}-{digest.hexdigest()[:8]}',
         f'elf={ref}',
