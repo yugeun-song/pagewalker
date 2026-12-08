@@ -38,6 +38,19 @@ architecture and toolchain before invoking Kbuild and reports incompatibilities.
 The `user` goal alone uses GNU Make's native `CC` (normally `cc`). Supply
 `CROSS_COMPILE=` or an explicit `CC=` for a different Linux target.
 
+For Clang cross builds, `LLVM=1 CROSS_COMPILE=<prefix>` derives the target
+and sysroot from the matching GCC toolchain. Set `SYSROOT=<dir>` to select
+headers and libraries explicitly. The same sysroot is used by QEMU user mode.
+
+GNU builds use BFD and GNU `readelf`, and Debug uses gprof where it links.
+Clang builds use LLD and `llvm-readelf`. Use GDB for GCC output and LLDB for
+Clang output. On targets with the Clang XRay runtime, build with
+`CFLAGS=-fxray-instrument LDFLAGS=-fxray-instrument`, set
+`XRAY_OPTIONS="patch_premain=true xray_mode=xray-basic"` when running the binary
+and analyze its trace with `llvm-xray account --instr_map=<binary> <trace>`.
+This option applies to user programs. Use `make compile_commands.json` for a userspace-only compile database.
+Use `KDIR=` to select the kernel build tree for a module or a combined database.
+
 Run `source scripts/shell-completion.sh` in Bash or Zsh from the repository,
 then use Tab after `make` for goals, build targets and options such as
 `PROFILE=`. Use `make help` for command descriptions.

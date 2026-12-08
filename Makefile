@@ -104,6 +104,7 @@ module_output = $(BIN_DIR)/$(call kinfo,artifactarch)-linux-$(call kinfo,compile
 kernel: module-$(PROFILE)
 
 user: $(foreach p,$(PROGRAMS),$(call mk_bin,$(PROFILE),$(p)))
+	@$(call mk_manifest,$(PROFILE))
 	@echo "=> user ($(PROFILE)): $(call mk_count,$(PROGRAMS),program,programs)" \
 	    "in $(BIN_DIR)/$(MK_TARGET)/$(PROFILE)/"
 
