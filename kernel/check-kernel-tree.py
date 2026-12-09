@@ -346,11 +346,11 @@ def check(opts):
     info += [f'{k}={v}' for k, v in tc.items()]
     info += [f'fallback={",".join(fallback)}'] if fallback else []
     info += [f'tools={",".join(differs)}'] if differs else []
-    if 'kind=prepared' in info and compiler in ('gcc', 'clang'):
+    if compiler in ('gcc', 'clang') and compiler != compiler_family(conf):
         # The tree hands flags for its own compiler to every module, so another
-        # compiler builds against a copy configured for it (see retarget).
-        if compiler != compiler_family(conf):
-            info.append('retarget=1')
+        # compiler needs a configuration made for it: a reconfigured copy of a
+        # prepared tree (see retarget), or vmlinux built from an adjusted .config.
+        info.append('retarget=1')
     print(' '.join(info))
 
 
@@ -476,16 +476,25 @@ def retarget(opts):
         make_copy(tree, copy, stamp, opts.assignments, family)
         with open(stamp, 'w') as f:
             f.write(expected)
-    built = compiler_name(settings(config))
-    used = compiler_name(settings(read(os.path.join(copy, '.config'))))
-    subject = 'the running kernel' if opts.native else tree
-    note = (
-        f'=> note: {subject} was built with {built}, not {used}; '
-        f'the modules assume a {family}-built kernel'
+    print(toolchain_note(tree, copy, opts.native, 'built with'))
+
+
+def toolchain_note(tree, copy, native, verb):
+    adjusted = settings(read(os.path.join(copy, '.config')))
+    original = compiler_name(settings(read(os.path.join(tree, '.config'))))
+    subject = 'the running kernel' if native else tree
+    text = (
+        f'=> note: {subject} was {verb} {original}, not {compiler_name(adjusted)}; '
+        f'the modules assume a {compiler_family(adjusted)}-built kernel'
     )
-    if opts.native:
-        note += ', so they likely differ from the one this machine runs'
-    print(note)
+    if native:
+        text += ', so they likely differ from the one this machine runs'
+    return text
+
+
+def note(opts):
+    tree = os.path.realpath(opts.tree)
+    print(toolchain_note(tree, os.path.realpath(opts.copy), opts.native, 'configured with'))
 
 
 def main():
@@ -506,6 +515,10 @@ def main():
     r.add_argument('tree')
     r.add_argument('copy')
     r.add_argument('assignments', nargs='*')
+    n = sub.add_parser('note')
+    n.add_argument('--native', action='store_true')
+    n.add_argument('tree')
+    n.add_argument('copy')
     opts = ap.parse_args()
     if opts.cmd == 'check':
         check(opts)
@@ -513,6 +526,8 @@ def main():
         check_elf(opts)
     elif opts.cmd == 'retarget':
         retarget(opts)
+    elif opts.cmd == 'note':
+        note(opts)
     else:
         ap.error(f'unknown command: {opts.cmd}')
 
