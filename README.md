@@ -55,15 +55,18 @@ Run `source scripts/shell-completion.sh` in Bash or Zsh from the repository,
 then use Tab after `make` for goals, build targets and options such as
 `PROFILE=`. Use `make help` for command descriptions.
 
+With `argcomplete` installed, the same Bash or Zsh script enables Tab completion
+for `./scripts/runtime.py` and `./scripts/tools.py` when run from the checkout.
+
 
 ```bash
 make                                              # module (debug) + CLI & selftest (debug, sanitize)
 make release                                      # release module (.ko.debug split) + release CLI/selftest
-make PROFILE=release                              # same; index, kernel, and user follow PROFILE
+make PROFILE=release                              # same; compdb, kernel, and user follow PROFILE
 make kernel KDIR=/path/to/arm64-or-riscv64/tree   # cross-build module (ARCH/toolchain read from KDIR)
 make user CROSS_COMPILE=aarch64-linux-gnu-        # cross-build user CLI and selftest
 make selftest                                     # static PID-1 QEMU diagnostic binary
-make index                                        # root + kernel compile_commands.json, tags, cscope.out
+make compdb                                        # export user and kernel compile commands
 make help                                         # all goals and variables
 ```
 
@@ -111,9 +114,13 @@ sudo $PW -k _text 64 --raw | objdump -D -b binary -m i386:x86-64 -
 
 ## Verification
 
+Use `python3 scripts/runtime.py run <path>` or `debug <path>` to open an existing
+userspace binary. Boot the static self-test in a VM with the matching kernel
+and module.
+
 - `make selftest` builds a static, granule-agnostic test binary. Booted as PID 1 in a QEMU VM, it loads `pagewalker.ko` and validates 4 KiB / 64 KiB (cont-PTE / NAPOT) / 2 MiB / 1 GiB mappings, kernel `_text` reads, and unmapped/non-canonical rejections across x86-64, arm64, and riscv64.
-- `make audit tidy clangd-check format-check check-column-limit` verifies user binaries, formatting, and diagnostics.
-- `make index` generates both root (`user/`) and `kernel/compile_commands.json` (stripped of GCC-only flags via `kernel/clang-compdb.py` and normalized through `/usr/src/linux` when present). `.clangd` disables `UnusedIncludes` for kernel/glibc internal header false positives.
+- `python3 scripts/tools.py --help` lists audit, source checks, and editor commands.
+- `make compdb` generates both root (`user/`) and `kernel/compile_commands.json` (stripped of GCC-only flags via `kernel/clang-compdb.py` and normalized through `/usr/src/linux` when present). `.clangd` disables `UnusedIncludes` for kernel/glibc internal header false positives. Use `python3 scripts/tools.py index --merge` for editor indexes.
 
 ## Features and limitations
 

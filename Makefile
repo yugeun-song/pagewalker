@@ -4,7 +4,6 @@ PROGRAMS := pagewalkerctl selftest
 pagewalkerctl_SRCS := user/pagewalkerctl.c user/report.c user/dump.c user/symbols.c user/read.c
 selftest_SRCS := user/selftest.c
 selftest_STATIC := 1
-CLANGD_HEADERS := $(wildcard user/*.h include/*.h)
 
 ifneq ($(LLVM),)
 ifneq ($(words $(filter 0 1 -% %/,$(LLVM))) $(words $(LLVM)),1 1)
@@ -81,7 +80,6 @@ EXTRA_DEBUG := module-debug
 EXTRA_RELEASE := module-release
 EXTRA_COMPDB := module-compdb
 EXTRA_CLEAN := module-clean
-EXTRA_CLEAN_INDEX := module-clean-index
 EXTRA_HELP_GOALS := \
 	'  kernel        the kernel module with the PROFILE flags (Kbuild and kernel/profile.mk)' \
 	'  user          the user programs with the PROFILE flags'
