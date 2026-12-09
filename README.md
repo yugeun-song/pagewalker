@@ -35,6 +35,12 @@ Install matching headers if the build reports that this tree is missing. Name a
 different kernel with `KVER=` or `KDIR=`. The build checks the requested release,
 architecture and toolchain before invoking Kbuild and reports incompatibilities.
 
+`LLVM=1` or `CC=` may name another compiler than the one that built `KDIR`, for
+example clang for a running kernel built with GCC. The module then builds against
+a copy of `KDIR` reconfigured for that compiler in `build/kernel/`, and the build
+notes that the module assumes a kernel built with it. Load such a module in a VM
+that runs that kernel.
+
 The `user` goal alone uses GNU Make's native `CC` (normally `cc`). Supply
 `CROSS_COMPILE=` or an explicit `CC=` for a different Linux target.
 
@@ -64,6 +70,7 @@ make                                              # module (debug) + CLI & selft
 make release                                      # release module (.ko.debug split) + release CLI/selftest
 make PROFILE=release                              # same; compdb, kernel, and user follow PROFILE
 make kernel KDIR=/path/to/arm64-or-riscv64/tree   # cross-build module (ARCH/toolchain read from KDIR)
+make kernel LLVM=1                                # clang module against a copy of KDIR reconfigured for clang
 make user CROSS_COMPILE=aarch64-linux-gnu-        # cross-build user CLI and selftest
 make selftest                                     # static PID-1 QEMU diagnostic binary
 make compdb                                        # export user and kernel compile commands

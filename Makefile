@@ -56,6 +56,11 @@ $(error $(KDIR) has no Module.symvers or vmlinux.symvers; \
 endif
 EXTRA_SYMBOLS = $(if $(filter vmlinux,$(call kinfo,symvers)),\
 	KBUILD_EXTRA_SYMBOLS='$(KDIR)/vmlinux.symvers')
+KBUILD_DIR = $(KDIR)
+ifeq ($(call kinfo,retarget),1)
+KBUILD_DIR = $(abspath $(BUILD_DIR))/kernel/$(call kinfo,id)-$(call kinfo,compiler)
+RETARGET := retarget
+endif
 KLLVM_CC = $(filter %/,$(LLVM))clang$(filter -%,$(LLVM))
 KCC = $(or $(if $(filter-out default undefined,$(MK_CC_ORIGIN)),$(CC)),$(call kinfo,cc),$(if $(filter-out 0,$(LLVM)),$(KLLVM_CC),$(CROSS_COMPILE)gcc))
 MODULE_TOOLCHAIN = \
@@ -65,11 +70,11 @@ MODULE_TOOLCHAIN = \
 	$(if $(filter-out default undefined,$(origin LD)),LD='$(LD)')
 KTARGET = $(KDIR) (ARCH=$(ARCH)$(if $(CROSS_COMPILE), CROSS_COMPILE=$(CROSS_COMPILE))$(if \
 	$(LLVM), LLVM=$(LLVM)))
-KMAKE = $(MAKE) -C kernel KDIR='$(KDIR)' $(MODULE_TOOLCHAIN) $(EXTRA_SYMBOLS)
+KMAKE = $(MAKE) -C kernel KDIR='$(KBUILD_DIR)' $(MODULE_TOOLCHAIN) $(EXTRA_SYMBOLS)
 KCOMPDB = \
-	$(MAKE) -C '$(KDIR)' M='$(CURDIR)/kernel' $(MODULE_TOOLCHAIN) PROFILE='$(PROFILE)' \
+	$(MAKE) -C '$(KBUILD_DIR)' M='$(CURDIR)/kernel' $(MODULE_TOOLCHAIN) PROFILE='$(PROFILE)' \
 	    $(if $(filter debug,$(PROFILE)),W=1) compile_commands.json > /dev/null && \
-	python3 kernel/clang-compdb.py --db kernel/compile_commands.json --kdir '$(KDIR)' \
+	python3 kernel/clang-compdb.py --db kernel/compile_commands.json --kdir '$(KBUILD_DIR)' \
 	    --profile '$(PROFILE)' --headers --symlink-dirs '$(KDIR_SYMLINK_DIRS)'
 KREFRESH = $(if $(and $(wildcard kernel/compile_commands.json),$(filter-out index compdb,\
 	$(MK_GOALS))), \
@@ -86,7 +91,8 @@ EXTRA_HELP_GOALS := \
 EXTRA_HELP_VARIABLES := \
 	'  KDIR=<dir>             kernel build tree (default: running kernel)' \
 	'  ARCH=<arch>            module target architecture (default: from KDIR)' \
-	'  CROSS_COMPILE=, LLVM=  module toolchain (default: from KDIR)'
+	'  CROSS_COMPILE=, LLVM=  module toolchain (default: from KDIR); another compiler' \
+	'                         builds against a copy of KDIR reconfigured in build/kernel/'
 
 EXTRA_COMPLETION_GOALS := kernel user module-debug module-release module-compdb
 EXTRA_COMPLETION_OPTIONS := KDIR= KVER= ARCH= KBUILD_MODPOST_WARN=0 KBUILD_MODPOST_WARN=1
@@ -106,16 +112,16 @@ user: $(foreach p,$(PROGRAMS),$(call mk_bin,$(PROFILE),$(p)))
 	@echo "=> user ($(PROFILE)): $(call mk_count,$(PROGRAMS),program,programs)" \
 	    "in $(BIN_DIR)/$(MK_TARGET)/$(PROFILE)/"
 
-module-debug:
+module-debug: | $(RETARGET)
 	$(KMAKE) PROFILE=debug
-	@python3 kernel/check-kernel-tree.py elf '$(KDIR)' kernel/pagewalker.ko
+	@python3 kernel/check-kernel-tree.py elf '$(KBUILD_DIR)' kernel/pagewalker.ko
 	@install -Dm644 kernel/pagewalker.ko '$(call module_output,debug)/pagewalker.ko'
 	@echo "=> debug module: $(call module_output,debug)/pagewalker.ko for $(KTARGET)"
 	@$(if $(filter debug,$(PROFILE)),$(KREFRESH),:)
 
-module-release:
+module-release: | $(RETARGET)
 	$(KMAKE) PROFILE=release
-	@python3 kernel/check-kernel-tree.py elf '$(KDIR)' kernel/pagewalker.ko
+	@python3 kernel/check-kernel-tree.py elf '$(KBUILD_DIR)' kernel/pagewalker.ko
 	@install -Dm644 kernel/pagewalker.ko '$(call module_output,release)/pagewalker.ko'
 	@install -Dm644 kernel/pagewalker.ko.debug '$(call module_output,release)/pagewalker.ko.debug'
 	@echo "=> release module: $(call module_output,release)/pagewalker.ko and its debug symbols" \
@@ -133,5 +139,12 @@ module-clean:
 module-clean-index:
 	@rm -f kernel/compile_commands.json
 	@echo "=> clean-index: removed kernel/compile_commands.json"
+
+ifneq ($(RETARGET),)
+.PHONY: retarget
+retarget:
+	@python3 kernel/check-kernel-tree.py retarget $(if $(KERNEL_NATIVE),--native) \
+	    '$(KDIR)' '$(KBUILD_DIR)' $(MODULE_TOOLCHAIN)
+endif
 
 endif

@@ -15,10 +15,18 @@ import tempfile
 SYMVERS = re.compile(r'0x[0-9a-f]{8}\t\S+\t\S+\t\S+')
 TARGETS = ('vmlinux', 'scripts/mod/empty.o')
 ENV = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
+MISSING_KCONFIG = re.compile(r'can.t open file "([^"]+)"')
+STAND_IN_LIMIT = 200
+MAKE_VARIABLES = ('ARCH', 'CROSS_COMPILE', 'LLVM', 'CC', 'LD')
 
 
 def fail(tree, why):
     print(f'{tree} is not a usable kernel tree: {why}')
+    sys.exit(1)
+
+
+def stop(why):
+    print(why, file=sys.stderr)
     sys.exit(1)
 
 
@@ -338,6 +346,11 @@ def check(opts):
     info += [f'{k}={v}' for k, v in tc.items()]
     info += [f'fallback={",".join(fallback)}'] if fallback else []
     info += [f'tools={",".join(differs)}'] if differs else []
+    if 'kind=prepared' in info and compiler in ('gcc', 'clang'):
+        # The tree hands flags for its own compiler to every module, so another
+        # compiler builds against a copy configured for it (see retarget).
+        if compiler != compiler_family(conf):
+            info.append('retarget=1')
     print(' '.join(info))
 
 
@@ -359,6 +372,122 @@ def check_elf(opts):
         sys.exit(1)
 
 
+def compiler_family(conf):
+    return 'clang' if conf.get('CONFIG_CC_IS_CLANG') == 'y' else 'gcc'
+
+
+def compiler_name(conf):
+    family = compiler_family(conf)
+    key = 'CONFIG_CLANG_VERSION' if family == 'clang' else 'CONFIG_GCC_VERSION'
+    code = int(conf.get(key) or 0)
+    return f'{family} {code // 10000}.{code // 100 % 100}.{code % 100}' if code else family
+
+
+def shown(path):
+    here = os.getcwd()
+    return os.path.relpath(path, here) if path.startswith(here + os.sep) else path
+
+
+def configure_copy(copy, assignments):
+    # Distribution header packages drop the Kconfig files of other architectures,
+    # but kconfig opens every source line, even one inside "if ARM". Empty
+    # stand-ins for those files leave this architecture's configuration as it is.
+    make = ['make', '-C', copy, *assignments]
+    stand_ins = 0
+    while True:
+        done = subprocess.run([*make, 'olddefconfig'], capture_output=True, text=True, env=ENV)
+        if done.returncode == 0:
+            break
+        output = (done.stdout + done.stderr).strip()
+        missing = MISSING_KCONFIG.search(output)
+        if not missing or stand_ins == STAND_IN_LIMIT:
+            stop(f'kconfig failed in {copy}:\n{output[-2000:]}')
+        path = os.path.realpath(os.path.join(copy, missing.group(1)))
+        if not path.startswith(copy + os.sep) or os.path.exists(path):
+            stop(f'kconfig cannot open {missing.group(1)} in {copy}')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, 'w').close()
+        stand_ins += 1
+    done = subprocess.run([*make, 'syncconfig'], capture_output=True, text=True, env=ENV)
+    if done.returncode != 0:
+        stop(f'syncconfig failed in {copy}:\n{(done.stdout + done.stderr).strip()[-2000:]}')
+    return stand_ins
+
+
+def make_copy(tree, copy, stamp, assignments, family):
+    if os.path.islink(copy) or (os.path.exists(copy) and not os.path.isdir(copy)):
+        stop(f'{copy} is not a directory; remove it to continue')
+    if os.path.isdir(copy):
+        if not os.path.isfile(stamp) and os.listdir(copy):
+            stop(f'{copy} holds files that retarget did not write; remove it to continue')
+        shutil.rmtree(copy)
+    print(f'=> kernel tree: reconfiguring a copy of {tree} for {family} in {shown(copy)}/')
+    os.makedirs(copy)
+    with open(stamp, 'w') as f:
+        f.write('incomplete\n')
+    done = subprocess.run(
+        ['cp', '-a', '--reflink=auto', tree + '/.', copy], capture_output=True, text=True
+    )
+    if done.returncode != 0:
+        stop(f'copying {tree} to {copy} failed: {done.stderr.strip()}')
+    stand_ins = configure_copy(copy, assignments)
+    if stand_ins:
+        print(f'=> kernel tree: empty stand-ins replace {stand_ins} Kconfig files {tree} lacks')
+    got = compiler_family(settings(read(os.path.join(copy, '.config'))))
+    if got != family:
+        stop(f'{copy} was configured for {got}, not {family}')
+
+
+def retarget(opts):
+    tree = os.path.realpath(opts.tree)
+    copy = os.path.realpath(opts.copy)
+    if os.path.commonpath([tree, copy]) in (tree, copy):
+        stop(f'the kernel tree {tree} and its copy {copy} must not contain each other')
+    if os.path.isdir(os.path.join(tree, 'source')):
+        stop(f'{tree} keeps its sources in source/, so a copy of it cannot be reconfigured')
+    values = {}
+    for assignment in opts.assignments:
+        name, equals, value = assignment.partition('=')
+        if not equals or name not in MAKE_VARIABLES:
+            stop(
+                f'unexpected argument {assignment!r}; expected NAME=value for one of '
+                f'{", ".join(MAKE_VARIABLES)}'
+            )
+        values[name] = value
+    given = {
+        'cross': values.get('CROSS_COMPILE', ''),
+        'llvm': values.get('LLVM', ''),
+        'cc': values.get('CC', ''),
+        'ld': values.get('LD', ''),
+    }
+    tc = {k: v for k, v in given.items() if v and (k != 'llvm' or v != '0')}
+    cc, ld = tool_commands(tc)
+    scripts = os.path.join(tree, 'scripts')
+    cc_version = run('sh', os.path.join(scripts, 'cc-version.sh'), *shlex.split(cc))
+    ld_version = run('sh', os.path.join(scripts, 'ld-version.sh'), *shlex.split(ld))
+    if not cc_version or not ld_version:
+        stop(f'{cc} or {ld} did not pass the Kbuild toolchain checks')
+    family = cc_version.split()[0].lower()
+    config = read(os.path.join(tree, '.config')) or ''
+    digest = hashlib.sha1(config.encode()).hexdigest()
+    expected = '\n'.join([tree, digest, cc_version, ld_version, *opts.assignments])
+    stamp = os.path.join(copy, '.retarget')
+    if read(stamp) != expected:
+        make_copy(tree, copy, stamp, opts.assignments, family)
+        with open(stamp, 'w') as f:
+            f.write(expected)
+    built = compiler_name(settings(config))
+    used = compiler_name(settings(read(os.path.join(copy, '.config'))))
+    subject = 'the running kernel' if opts.native else tree
+    note = (
+        f'=> note: {subject} was built with {built}, not {used}; '
+        f'the modules assume a {family}-built kernel'
+    )
+    if opts.native:
+        note += ', so they likely differ from the one this machine runs'
+    print(note)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -372,11 +501,18 @@ def main():
     e = sub.add_parser('elf')
     e.add_argument('kdir')
     e.add_argument('file')
+    r = sub.add_parser('retarget')
+    r.add_argument('--native', action='store_true')
+    r.add_argument('tree')
+    r.add_argument('copy')
+    r.add_argument('assignments', nargs='*')
     opts = ap.parse_args()
     if opts.cmd == 'check':
         check(opts)
     elif opts.cmd == 'elf':
         check_elf(opts)
+    elif opts.cmd == 'retarget':
+        retarget(opts)
     else:
         ap.error(f'unknown command: {opts.cmd}')
 
