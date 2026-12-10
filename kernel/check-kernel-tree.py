@@ -388,11 +388,16 @@ def shown(path):
     return os.path.relpath(path, here) if path.startswith(here + os.sep) else path
 
 
-def configure_copy(copy, assignments):
+def configure_copy(copy, assignments, src):
+    # A tree built with O= names its own directory in its Makefile. make runs
+    # in its sources with O= set to the copy instead, which writes the copy a
+    # Makefile that names the copy.
+    make = ['make', '-C', src, f'O={copy}'] if src else ['make', '-C', copy]
+    make += assignments
     # Distribution header packages drop the Kconfig files of other architectures,
     # but kconfig opens every source line, even one inside "if ARM". Empty
     # stand-ins for those files leave this architecture's configuration as it is.
-    make = ['make', '-C', copy, *assignments]
+    # kconfig reads them from the sources, so a tree built with O= gets none.
     stand_ins = 0
     while True:
         done = subprocess.run([*make, 'olddefconfig'], capture_output=True, text=True, env=ENV)
@@ -400,7 +405,7 @@ def configure_copy(copy, assignments):
             break
         output = (done.stdout + done.stderr).strip()
         missing = MISSING_KCONFIG.search(output)
-        if not missing or stand_ins == STAND_IN_LIMIT:
+        if not missing or src or stand_ins == STAND_IN_LIMIT:
             stop(f'kconfig failed in {copy}:\n{output[-2000:]}')
         path = os.path.realpath(os.path.join(copy, missing.group(1)))
         if not path.startswith(copy + os.sep) or os.path.exists(path):
@@ -414,7 +419,24 @@ def configure_copy(copy, assignments):
     return stand_ins
 
 
-def make_copy(tree, copy, stamp, assignments, family):
+def keep_gcc_plugins_off(copy):
+    # A configuration made for clang never chose gcc plugins, and a tree that
+    # clang prepared has neither the plugins nor generated/gcc-plugins.h, which
+    # every object includes once they are on. olddefconfig would turn them on
+    # by default, so the copy keeps them off, as the configuration had them.
+    path = os.path.join(copy, '.config')
+    if not re.search(r'^CONFIG_GCC_PLUGINS=y$', read(path) or '', re.M):
+        with open(path, 'a') as f:
+            f.write('# CONFIG_GCC_PLUGINS is not set\n')
+
+
+def output_directory(copy):
+    makefile = read(os.path.join(copy, 'Makefile')) or ''
+    m = re.search(r'^export KBUILD_OUTPUT = (.+)$', makefile, re.M)
+    return os.path.realpath(m.group(1)) if m else copy
+
+
+def make_copy(tree, copy, stamp, assignments, family, src):
     if os.path.islink(copy) or (os.path.exists(copy) and not os.path.isdir(copy)):
         stop(f'{copy} is not a directory; remove it to continue')
     if os.path.isdir(copy):
@@ -430,7 +452,11 @@ def make_copy(tree, copy, stamp, assignments, family):
     )
     if done.returncode != 0:
         stop(f'copying {tree} to {copy} failed: {done.stderr.strip()}')
-    stand_ins = configure_copy(copy, assignments)
+    if family == 'gcc':
+        keep_gcc_plugins_off(copy)
+    stand_ins = configure_copy(copy, assignments, src)
+    if output_directory(copy) != copy:
+        stop(f'{copy}/Makefile still builds in {output_directory(copy)}')
     if stand_ins:
         print(f'=> kernel tree: empty stand-ins replace {stand_ins} Kconfig files {tree} lacks')
     got = compiler_family(settings(read(os.path.join(copy, '.config'))))
@@ -443,8 +469,9 @@ def retarget(opts):
     copy = os.path.realpath(opts.copy)
     if os.path.commonpath([tree, copy]) in (tree, copy):
         stop(f'the kernel tree {tree} and its copy {copy} must not contain each other')
-    if os.path.isdir(os.path.join(tree, 'source')):
-        stop(f'{tree} keeps its sources in source/, so a copy of it cannot be reconfigured')
+    # A tree built with O= keeps its sources, scripts included, in source/.
+    sources = os.path.join(tree, 'source')
+    src = os.path.realpath(sources) if os.path.isdir(sources) else None
     values = {}
     for assignment in opts.assignments:
         name, equals, value = assignment.partition('=')
@@ -462,7 +489,7 @@ def retarget(opts):
     }
     tc = {k: v for k, v in given.items() if v and (k != 'llvm' or v != '0')}
     cc, ld = tool_commands(tc)
-    scripts = os.path.join(tree, 'scripts')
+    scripts = os.path.join(src or tree, 'scripts')
     cc_version = run('sh', os.path.join(scripts, 'cc-version.sh'), *shlex.split(cc))
     ld_version = run('sh', os.path.join(scripts, 'ld-version.sh'), *shlex.split(ld))
     if not cc_version or not ld_version:
@@ -473,7 +500,7 @@ def retarget(opts):
     expected = '\n'.join([tree, digest, cc_version, ld_version, *opts.assignments])
     stamp = os.path.join(copy, '.retarget')
     if read(stamp) != expected:
-        make_copy(tree, copy, stamp, opts.assignments, family)
+        make_copy(tree, copy, stamp, opts.assignments, family, src)
         with open(stamp, 'w') as f:
             f.write(expected)
     print(toolchain_note(tree, copy, opts.native, 'built with'))
