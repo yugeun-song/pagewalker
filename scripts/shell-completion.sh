@@ -159,7 +159,7 @@ else
 fi
 if command -v register-python-argcomplete >/dev/null 2>&1; then
     _project_completion_shell=bash
-    if [ -n "@{ZSH_VERSION-}" ]; then
+    if [ -n "${ZSH_VERSION-}" ]; then
         _project_completion_shell=zsh
     fi
     for _project_cli in runtime.py tools.py; do

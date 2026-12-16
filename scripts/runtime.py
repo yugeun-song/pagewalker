@@ -21,6 +21,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ROOT = ROOT / 'linux' if (ROOT / 'linux' / 'build.mk').is_file() else ROOT
 MODES = ('debug', 'sanitize', 'release')
+PRESET_PATTERN = r'[a-z0-9_]+-[a-z0-9_]+-(gcc|clang)'
+GDB_ARCH = {
+    'x86_64': 'i386:x86-64',
+    'aarch64': 'aarch64',
+    'riscv32': 'riscv:rv32',
+    'riscv64': 'riscv:rv64',
+}
 HOST_ARCH = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(
     platform.machine().lower(), platform.machine().lower()
 )
@@ -29,7 +36,12 @@ HOST_OS = {'Darwin': 'macos'}.get(platform.system(), platform.system().lower())
 
 def complete(parser):
     if '_ARGCOMPLETE' in os.environ:
-        import argcomplete
+        try:
+            import argcomplete
+        except ModuleNotFoundError as error:
+            if error.name != 'argcomplete':
+                raise
+            return
 
         argcomplete.autocomplete(parser)
 
@@ -74,11 +86,11 @@ def program_target(path, preset):
     if not preset:
         try:
             preset = path.relative_to(BUILD_ROOT / 'bin').parts[0]
-        except ValueError:
+        except (IndexError, ValueError):
+            preset = ''
+        if '-' not in preset:
             return HOST_ARCH, HOST_OS, '', {}
-        if not preset or '-' not in preset:
-            return HOST_ARCH, HOST_OS, '', {}
-    if not re.fullmatch(r'[a-z0-9_]+-[a-z0-9_]+-(gcc|clang)', preset):
+    if not re.fullmatch(PRESET_PATTERN, preset):
         raise ValueError(f'invalid preset name: {preset}')
     arch, os_name, family = preset.split('-')
     return arch, os_name, family, cache(preset)
@@ -100,15 +112,10 @@ def runtime_prefix(args, executable):
     arch, target_os, _, entries = program_target(executable, args.preset)
     if args.runner:
         return [tool(args.runner), *args.runner_arg], None, arch
-    if (
-        not args.qemu_user
-        and not getattr(args, 'socket', None)
-        and (arch, target_os)
-        == (
-            HOST_ARCH,
-            HOST_OS,
-        )
-    ):
+    force_qemu = args.qemu_user or getattr(args, 'socket', None)
+    if not force_qemu and (arch, target_os) == (HOST_ARCH, HOST_OS):
+        if args.cpu or args.sysroot:
+            raise ValueError('--cpu and --sysroot require QEMU user mode; pass --qemu-user')
         return [], None, arch
     if target_os != 'linux' or HOST_OS != 'linux':
         raise ValueError(f'{arch}-{target_os} needs an explicit --runner on this host')
@@ -189,20 +196,53 @@ def socket_path(value):
     return path
 
 
+def gdb_supports_arch(client, arch):
+    if arch not in GDB_ARCH:
+        return False
+    try:
+        result = subprocess.run(
+            [client, '-nx', '-batch', '-ex', f'set architecture {GDB_ARCH[arch]}'],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def debugger_for(args, executable, arch, qemu_user):
     _, _, family, entries = program_target(executable, args.preset)
-    name = args.debugger or ('lldb' if family == 'clang' else 'gdb')
-    kind = Path(name).stem.lower()
-    if qemu_user and kind == 'gdb' and not args.debugger:
-        return tool('gdb-multiarch', f'{arch}-linux-gnu-gdb', 'gdb'), 'gdb'
-    client = companion(selected_compiler(executable, entries), name) or tool(name)
+    compiler = selected_compiler(executable, entries)
+    prefer_lldb = family == 'clang' or (not family and HOST_OS == 'windows')
+    if args.debugger:
+        client = companion(compiler, args.debugger) or tool(args.debugger)
+    else:
+        lldb = companion(compiler, 'lldb')
+        if prefer_lldb and lldb:
+            return lldb, 'lldb'
+        gdb = companion(compiler, 'gdb')
+        if qemu_user:
+            for candidate in (
+                shutil.which('gdb-multiarch'),
+                gdb,
+                shutil.which(f'{arch}-linux-gnu-gdb'),
+            ):
+                if candidate and gdb_supports_arch(candidate, arch):
+                    return candidate, 'gdb'
+        elif gdb:
+            return gdb, 'gdb'
+        if lldb:
+            return lldb, 'lldb'
+        raise ValueError(f'cannot find GDB or LLDB for {arch}; pass --debugger')
+    kind = Path(args.debugger).stem.lower()
     if 'lldb' in kind:
         return client, 'lldb'
     if 'gdb' in kind:
         return client, 'gdb'
     if kind == 'devenv' and not qemu_user:
         return client, 'devenv'
-    raise ValueError(f'expected GDB, LLDB or native Visual Studio, got {name}')
+    raise ValueError(f'expected GDB, LLDB or native Visual Studio, got {args.debugger}')
 
 
 def remote_client(client, kind, arch, executable, endpoint, sysroot=None, qemu_user=False):
@@ -282,8 +322,6 @@ def debug_program(args):
             ),
             env=env,
         )
-    if args.runner:
-        raise ValueError('start your custom runner with its debug server, then use debug --connect')
     prefix, sysroot, arch = runtime_prefix(args, executable)
     command = [str(executable), *args.program_args]
     if args.socket:
@@ -379,6 +417,21 @@ def user_options(parser):
     parser.add_argument('--cpu', help='QEMU user CPU model (default: max)')
 
 
+def validate_args(args):
+    socket = getattr(args, 'socket', None)
+    connect = getattr(args, 'connect', None)
+    if socket and args.debugger:
+        raise ValueError('--debugger starts a client; --socket starts a server')
+    if connect and args.cpu:
+        raise ValueError('--cpu applies when starting QEMU')
+    if args.runner_arg and not args.runner:
+        raise ValueError('--runner-arg requires --runner')
+    if args.runner and (args.qemu_user or args.cpu or args.sysroot or socket or connect):
+        raise ValueError('--runner selects an external launcher; omit other runner options')
+    if args.action == 'debug' and args.runner:
+        raise ValueError('start your custom runner with its debug server, then use debug --connect')
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
@@ -415,14 +468,7 @@ def parse_args(argv):
 def main():
     args = parse_args(sys.argv[1:])
     try:
-        if getattr(args, 'runner_arg', None) and not args.runner:
-            raise ValueError('--runner-arg requires --runner')
-        if getattr(args, 'runner', None) and (
-            getattr(args, 'qemu_user', False)
-            or getattr(args, 'socket', None)
-            or getattr(args, 'connect', None)
-        ):
-            raise ValueError('--runner selects an external launcher; omit other runner options')
+        validate_args(args)
         return args.handler(args)
     except (OSError, ValueError, KeyError) as error:
         print(f'error: {error}', file=sys.stderr)
