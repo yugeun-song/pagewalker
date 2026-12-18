@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: 0BSD */
+/* SPDX-License-Identifier: GPL-2.0-only OR 0BSD */
 #ifndef KERNEL_ARCH_H
 #define KERNEL_ARCH_H
 

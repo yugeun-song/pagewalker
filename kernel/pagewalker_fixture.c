@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: 0BSD */
+/* SPDX-License-Identifier: GPL-2.0-only OR 0BSD */
 #include <linux/io.h>
 #include <linux/mm.h>
 #include <linux/module.h>

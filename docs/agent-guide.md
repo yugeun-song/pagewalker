@@ -7,8 +7,8 @@ and riscv64.
 
 - Read `README.md` first. Its opening warning says to run the tool only in
   an isolated, disposable environment such as a VM guest, because with
-  root it reads almost any kernel or process memory. "Project Structure"
-  maps the files, and "Build" lists the make goals.
+  root it reads almost any kernel or process memory. "Layout"
+  maps the files, and "Build and run" lists the make goals.
 - Build the module, the CLI and the self-test with `make`. Check the
   formatting with `python3 scripts/tools.py format-check` and unused code with `python3 scripts/tools.py unused`.
   `make help` lists the build goals.
@@ -20,10 +20,10 @@ and riscv64.
   CLI share. `_Static_assert` lines in `kernel/pagewalker_device.c` and
   `user/abi_layout.h` repeat its layout, so an ABI change updates all
   three files.
-- `README.md`, "Supported architectures", states the supported kernel
+- `README.md`, "Targets", states the supported kernel
   versions. `LINUX_VERSION_CODE` checks in `kernel/walk.c` and
   `kernel/arch.h` select the API form of each kernel.
-- `README.md` names `kernel/check-kernel-tree.py`, `kernel/clang-compdb.py`
-  and `kernel/profile.mk` as the same files as in linux-kernel-samples,
-  and `build.mk` as rules shared with other Make repositories. A change
-  made only here makes the copies differ.
+- `kernel/check-kernel-tree.py`, `kernel/clang-compdb.py` and
+  `kernel/profile.mk` are shared with linux-kernel-samples, and `build.mk`
+  is shared with other Make repositories. A change made only here makes the
+  copies differ.

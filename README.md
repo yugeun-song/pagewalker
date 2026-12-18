@@ -18,10 +18,10 @@ A Linux kernel module (`pagewalker.ko`) and user-space CLI (`pagewalkerctl`) tha
 | Path | Contents |
 |---|---|
 | `include/pagewalker_common.h` | shared `ioctl` ABI structs and constants |
-| `kernel/` | `pagewalker_device.c` (char device `/dev/pagewalker` + ioctl dispatch), `walk.{c,h}` (arch-neutral walk + bulk read), `arch.h` (per-arch helpers), `profile.mk`, `check-kernel-tree.py`, `clang-compdb.py` |
-| `user/` | `pagewalkerctl.{c,h}` (CLI), `abi_layout.h`, `report.{c,h}` (walk report + flag decode), `dump.{c,h}` (hex/CJK/raw dump), `symbols.{c,h}` (`/proc/kallsyms` + ELF resolution), `read.{c,h}` (bulk read driver), `selftest.c` (static QEMU self-test) |
+| `kernel/` | `pagewalker_device.c` (char device `/dev/pagewalker` + ioctl dispatch), `pagewalker_fixture.c` (test fixture module), `walk.{c,h}` (arch-neutral walk + bulk read), `arch.h` (per-arch helpers), `Makefile`, `profile.mk`, `check-kernel-tree.py`, `clang-compdb.py` |
+| `user/` | `pagewalkerctl.{c,h}` (CLI), `abi_layout.h`, `inspect.{c,h}` (address classification), `report.{c,h}` (walk report + flag decode), `dump.{c,h}` (hex/CJK/raw dump), `symbols.{c,h}` (`/proc/kallsyms` + ELF resolution), `read.{c,h}` (bulk read driver), `selftest.c` (static QEMU self-test), `selftest_vm.{c,h}` (VM fixture self-test), `Makefile` |
 | `Makefile`, `build.mk` | top-level build integrating Kbuild (`kernel/`) and shared user-space Make rules (`build.mk`) |
-| `scripts/` | `audit-binaries.py`, `check-column-limit.py` |
+| `scripts/` | `audit-binaries.py`, `check-column-limit.py`, `runtime.py`, `tools.py`, `test-vm.py`, `shell-completion.sh` |
 
 User binaries go to `bin/<arch>-linux-<cc>/<mode>/{pagewalkerctl,selftest}`
 and objects to `build/<target>/`. The module goes to
@@ -212,3 +212,7 @@ Once admitted, the ioctl runs synchronously and returns its own reply.
 ## Coding style
 
 Follows [`c-programming/docs/coding-style.en.md`](https://github.com/yugeun-song/c-programming/blob/main/docs/coding-style.en.md) ([Korean edition](https://github.com/yugeun-song/c-programming/blob/main/docs/coding-style.ko.md)). `user/` uses 4-space indentation; `kernel/` and `include/` use Linux kernel 8-column hard tabs and kernel API conventions (`pr_fmt`, `u64`, `-errno` returns).
+
+## License
+
+Userspace sources, headers, build files, and scripts are licensed under [0BSD](LICENSE) (`SPDX-License-Identifier: 0BSD`). Kernel module sources under `kernel/` are dual-licensed `GPL-2.0-only OR 0BSD` (`MODULE_LICENSE("Dual BSD/GPL")`).
