@@ -34,11 +34,13 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "../include/pagewalker_common.h"
 #include "abi_layout.h"
 #include "report.h"
+#include "selftest_vm.h"
 
 #ifndef MAP_HUGETLB
 #define MAP_HUGETLB 0x40000
@@ -86,13 +88,17 @@ static void reserve_pool(unsigned long kib, const char *count)
     snprintf(path, sizeof(path),
              "/sys/kernel/mm/hugepages/hugepages-%lukB/nr_hugepages", kib);
 
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) {
+    FILE *file = fopen(path, "r+");
+    if (file == NULL) {
         return;
     }
-    /* ignore: the case mmap will SKIP if the pool stays empty */
-    write(fd, count, strlen(count));
-    close(fd);
+
+    unsigned long reserved;
+    if (fscanf(file, "%lu", &reserved) == 1 && reserved == 0) {
+        rewind(file);
+        fputs(count, file);
+    }
+    fclose(file);
 }
 
 static int compute_log2_size(unsigned long long size)
@@ -148,49 +154,63 @@ static int run_size_case(const char *name, unsigned long long size, int huge_shi
 
     void *region = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (region == MAP_FAILED) {
-        printf("CASE %-8s SKIP  (mmap size=%llu errno=%d - pool unavailable)\n",
-               name, size, errno);
-        return 2;
+        int is_optional = huge_shift != 0 && (errno == ENOMEM || errno == ENOSPC);
+        printf("CASE %-8s %s  (mmap size=%llu errno=%d)\n",
+               name, (is_optional != 0) ? "SKIP" : "FAIL", size, errno);
+        return (is_optional != 0) ? 2 : 1;
     }
 
     unsigned long page_size = (unsigned long)sysconf(_SC_PAGESIZE);
-    unsigned long long offset = (size > page_size) ? ((size / 2) & ~7ULL) : 0;
-    volatile unsigned long long *probe = (volatile unsigned long long *)((char *)region + offset);
-    unsigned long long sentinel = 0xCAFEBABE00000000ULL ^ size;
+    unsigned long long offsets[] = { 0, (size / 2) & ~7ULL, size - sizeof(uint64_t) };
+    unsigned long long first_phys = 0;
+    unsigned int wanted_level = PW_LEAF_PTE;
+    unsigned long long level_entries = page_size / sizeof(uint64_t);
+    unsigned long long span = page_size;
 
-    *probe = sentinel;
-
-    struct pagewalker_result info;
-    int status = walk_vaddr(&info, (unsigned long long)((uintptr_t)probe));
-    if (status < 0) {
-        printf("CASE %-8s FAIL  (ioctl errno=%d)\n", name, -status);
-        munmap(region, (size_t)size);
-        region = NULL;
-        probe = NULL;
-        return 1;
+    while (span < size && size / span >= level_entries) {
+        span *= level_entries;
+        ++wanted_level;
     }
 
-    int is_bad = 0;
+    int result = 0;
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+        unsigned long long offset = offsets[i];
+        unsigned char *probe = (unsigned char *)region + offset;
+        unsigned long long sentinel = 0xCAFEBABE00000000ULL ^ size ^ offset;
+        struct pagewalker_result info = { 0 };
 
-    if (info.is_valid == 0 || info.page_size != size || info.value_at_phys != sentinel) {
-        is_bad = 1;
+        memcpy(probe, &sentinel, sizeof(sentinel));
+        int status = walk_vaddr(&info, (uintptr_t)probe);
+
+        if (i == 0) {
+            first_phys = info.final_phys_addr;
+        }
+        if (status < 0 || info.is_valid != 1 || info.page_size != size ||
+            info.mapping_level != wanted_level || info.is_contiguous != (unsigned int)(span != size) ||
+            info.page_offset != offset || info.page_base_phys != first_phys ||
+            info.final_phys_addr != first_phys + offset || info.value_at_phys != sentinel) {
+            printf("CASE %-8s FAIL  (offset=%llu r=%d valid=%d size=%llu level=%u contiguous=%u)\n",
+                   name, offset, status, info.is_valid, info.page_size, info.mapping_level,
+                   info.is_contiguous);
+            result = 1;
+            break;
+        }
     }
-    printf("CASE %-8s %s  size=%llu(want %llu) level=%u contig=%u valid=%d phys=%s\n",
-           name, (is_bad != 0) ? "FAIL" : "PASS", (unsigned long long)info.page_size, size,
-           info.mapping_level, info.is_contiguous, info.is_valid,
-           (info.value_at_phys == sentinel) ? "ok" : "MISMATCH");
+    if (result == 0) {
+        printf("CASE %-8s PASS  (span=%llu bytes, leaf=%u contiguous=%u, 3 probes)\n",
+               name, size, wanted_level, (unsigned int)(span != size));
+    }
     munmap(region, (size_t)size);
-    region = NULL;
-    probe = NULL;
-    return (is_bad != 0) ? 1 : 0;
+    return result;
 }
 
 /* Enumerate the kernel's supported hugepage sizes and test each one. */
-static void run_all_hugepages(void)
+static void run_all_hugepages(int is_init)
 {
     DIR *dir = opendir("/sys/kernel/mm/hugepages");
     if (dir == NULL) {
         printf("CASE huge     SKIP  (no /sys/kernel/mm/hugepages)\n");
+        tally(2);
         return;
     }
 
@@ -208,13 +228,16 @@ static void run_all_hugepages(void)
         char name[32];
 
         snprintf(name, sizeof(name), "%luK", kib);
-        reserve_pool(kib, "4");
+        if (is_init != 0) {
+            reserve_pool(kib, "1");
+        }
         tally(run_size_case(name, size, compute_log2_size(size)));
     }
     closedir(dir);
     dir = NULL;
     if (has_found == 0) {
         printf("CASE huge     SKIP  (kernel exposes no hugepage sizes)\n");
+        tally(2);
     }
 }
 
@@ -404,6 +427,7 @@ static void report_environment(void)
 int main(void)
 {
     check_abi_layout();
+    setvbuf(stdout, NULL, _IOLBF, 0);
 
     int is_init = (getpid() == 1);
 
@@ -435,6 +459,11 @@ int main(void)
         } else {
             printf("SELFTEST: module loaded\n");
         }
+        if (access("/pagewalker_fixture.ko", F_OK) == 0 &&
+            load_module("/pagewalker_fixture.ko") != 0) {
+            printf("SELFTEST: finit_module(/pagewalker_fixture.ko) failed errno=%d\n", errno);
+            tally(1);
+        }
     }
 
     report_environment();
@@ -444,10 +473,34 @@ int main(void)
     unsigned long page_size = (unsigned long)sysconf(_SC_PAGESIZE);
 
     tally(run_size_case("base", (unsigned long long)page_size, 0));
-    run_all_hugepages();
+    run_all_hugepages(is_init);
     tally(run_kernel_read());
     tally(run_edge_unmapped());
     tally(run_edge_noncanon());
+
+    int fd = open(PAGEWALKER_PATH, O_RDWR | O_CLOEXEC);
+
+    if (fd < 0) {
+        printf("CASE stability FAIL  (open errno=%d)\n", errno);
+        tally(1);
+    } else {
+        tally(run_walk_matrix(fd, page_size));
+        tally(run_sparse_walks(fd, page_size));
+        tally(run_read_limits(fd, page_size));
+        tally(run_session_errors(fd, page_size));
+        tally(run_multiplexing());
+        tally(run_thp_test(fd, page_size));
+        tally(run_mapping_race(fd, page_size));
+        tally(run_parallel_walks(fd, page_size));
+        int fixtures = run_kernel_fixtures(fd);
+
+        if (fixtures == 2 && getenv("PW_REQUIRE_FIXTURES") != NULL) {
+            printf("CASE fixtures FAIL  (strict VM profile requires all fixtures)\n");
+            fixtures = 1;
+        }
+        tally(fixtures);
+        close(fd);
+    }
 
     printf("\n== SUMMARY (%s) ==\n", PW_ARCH_NAME);
     printf("passed=%d failed=%d skipped=%d\n", gs_passed, gs_failed, gs_skipped);
@@ -460,6 +513,13 @@ int main(void)
 
     fflush(stdout);
     if (is_init != 0) {
+        if (isatty(STDOUT_FILENO) != 0) {
+            int status;
+
+            do {
+                status = tcdrain(STDOUT_FILENO);
+            } while (status < 0 && errno == EINTR);
+        }
         sync();
         reboot(RB_POWER_OFF);
     }

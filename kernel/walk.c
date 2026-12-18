@@ -4,19 +4,23 @@
 #include "walk.h"
 
 #include <linux/io.h>
+#include <linux/ioport.h>
 #include <linux/memory_hotplug.h>
 #include <linux/minmax.h>
 #include <linux/mm.h>
+#include <linux/pci.h>
 #include <linux/pfn.h>
 #include <linux/pgtable.h>
 #include <linux/pid.h>
 #include <linux/printk.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
 #include <linux/threads.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#include <linux/vmalloc.h>
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 4, 0)
 #include <linux/hugetlb_inline.h>
 #endif
@@ -147,7 +151,12 @@ static void read_physical_content(struct pagewalker_result *mut_res,
 	} else {
 		can_read = !needs_pin && pfn_valid(PHYS_PFN(mut_res->final_phys_addr)) != 0;
 	}
-	if (!can_read || page_is_ram(PHYS_PFN(mut_res->final_phys_addr)) == 0) {
+	u64 last = mut_res->final_phys_addr + sizeof(mut_res->value_at_phys) - 1;
+	unsigned long pfn = PHYS_PFN(mut_res->final_phys_addr);
+	unsigned long last_pfn = PHYS_PFN(last);
+
+	if (!can_read || page_is_ram(pfn) == 0 ||
+	    (last_pfn != pfn && (pfn_valid(last_pfn) == 0 || page_is_ram(last_pfn) == 0))) {
 		mut_res->value_at_phys = 0xFFFFFFFFFFFFFFFF;
 		return;
 	}
@@ -202,8 +211,8 @@ static void pw_set_geometry(struct pagewalker_result *mut_res)
  * Returns a short human reason for the log; mut_res->is_valid distinguishes
  * mapped from not-mapped. *mut_pin receives a folio reference on the mapped
  * frame (NULL if none could be taken); the caller drops it with pw_unpin() after
- * its read. The caller must set mut_res->target_vaddr and the geometry, and (for
- * a process walk) hold mmap_read_lock(mm) across the call.
+ * its read. A NULL mut_pin requests translation only. The caller sets the
+ * address and geometry and holds mmap_read_lock(mm) for a process walk.
  */
 static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 				  struct folio **mut_pin,
@@ -212,7 +221,9 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 	unsigned long vaddr = pw_arch_untag_addr(mut_res->target_vaddr);
 	bool is_hugetlb = false;
 
-	*mut_pin = NULL;
+	if (mut_pin != NULL) {
+		*mut_pin = NULL;
+	}
 
 	/*
 	 * Anchor a process walk to a live VMA. munmap()/mremap()/brk-shrink detach
@@ -258,22 +269,24 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 
 	mut_res->p4d_idx = p4d_index(vaddr);
 
-	p4d_t *p4d = pw_get_p4d_slot(pgd, vaddr);
+	pgd_t *p4d_parent = (mut_res->paging_level == PAGING_LEVEL_5) ? &pgde : pgd;
+	p4d_t *p4d = pw_get_p4d_slot(p4d_parent, vaddr);
 	p4d_t p4de = p4dp_get(p4d);
 
 	/*
 	 * For a hardware-present level the next table base comes from the entry;
 	 * for a folded level the accessor returns the parent slot, so reuse the
-	 * parent's base (its index, here 0, is added separately at read-back).
+	 * parent's base and read-back value.
 	 */
 	if (mut_res->paging_level == PAGING_LEVEL_5) {
 		mut_res->p4d_base_phys = pw_arch_extract_table_phys(pgd_val(pgde));
+		mut_res->p4d_readback = read_entry_phys(mut_res->p4d_base_phys +
+							(mut_res->p4d_idx * ENTRY_SIZE));
 	} else {
 		mut_res->p4d_base_phys = mut_res->pgd_base_phys;
+		mut_res->p4d_readback = mut_res->pgd_readback;
 	}
 	mut_res->p4d_val = p4d_val(p4de);
-	mut_res->p4d_readback = read_entry_phys(mut_res->p4d_base_phys +
-						(mut_res->p4d_idx * ENTRY_SIZE));
 
 	if (p4d_none(p4de) != 0) {
 		return "P4D entry empty";
@@ -289,20 +302,19 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 		if (mut_mm_nullable != NULL) {
 			spin_lock(&mut_mm_nullable->page_table_lock);
 		}
-		*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
-
 		p4d_t cur = p4dp_get(p4d);
 
 		if (!p4d_leaf(cur) || !is_entry_present(p4d_val(cur)) ||
 		    (pw_arch_extract_table_phys(p4d_val(cur)) !=
 		     pw_arch_extract_table_phys(p4d_val(p4de)))) {
-			pw_unpin(mut_pin);
+			mut_res->is_valid = 0;
+		} else if (mut_pin != NULL) {
+			*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
 		}
 		if (mut_mm_nullable != NULL) {
 			spin_unlock(&mut_mm_nullable->page_table_lock);
 		}
-		read_physical_content(mut_res, *mut_pin, mut_mm_nullable != NULL);
-		return "mapped via P4D-level huge page";
+		return mut_res->is_valid ? "mapped via P4D-level huge page" : "P4D changed during walk";
 	}
 
 	if (p4d_bad(p4de) != 0) {
@@ -311,17 +323,19 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 
 	mut_res->pud_idx = pud_index(vaddr);
 
-	pud_t *pud = pw_get_pud_slot(p4d, vaddr);
+	p4d_t *pud_parent = (mut_res->paging_level >= PAGING_LEVEL_4) ? &p4de : p4d;
+	pud_t *pud = pw_get_pud_slot(pud_parent, vaddr);
 	pud_t pude = pudp_get(pud);
 
 	if (mut_res->paging_level >= PAGING_LEVEL_4) {
 		mut_res->pud_base_phys = pw_arch_extract_table_phys(p4d_val(p4de));
+		mut_res->pud_readback = read_entry_phys(mut_res->pud_base_phys +
+							(mut_res->pud_idx * ENTRY_SIZE));
 	} else {
 		mut_res->pud_base_phys = mut_res->p4d_base_phys;
+		mut_res->pud_readback = mut_res->p4d_readback;
 	}
 	mut_res->pud_val = pud_val(pude);
-	mut_res->pud_readback = read_entry_phys(mut_res->pud_base_phys +
-						(mut_res->pud_idx * ENTRY_SIZE));
 
 	if (pud_none(pude) != 0) {
 		return "PUD entry empty";
@@ -346,19 +360,18 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 		if (mut_mm_nullable != NULL) {
 			ptl = pud_lock(mut_mm_nullable, pud);
 		}
-		*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
-
 		pud_t cur = pudp_get(pud);
 
 		if (!pud_leaf(cur) || !is_entry_present(pud_val(cur)) ||
-		    pud_pfn(cur) != pud_pfn(pude)) {
-			pw_unpin(mut_pin);
+		    pud_pfn(cur) != pud_pfn(pude) || pud_leaf_size(cur) != mut_res->page_size) {
+			mut_res->is_valid = 0;
+		} else if (mut_pin != NULL) {
+			*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
 		}
 		if (ptl != NULL) {
 			spin_unlock(ptl);
 		}
-		read_physical_content(mut_res, *mut_pin, mut_mm_nullable != NULL);
-		return "mapped via PUD-level huge page";
+		return mut_res->is_valid ? "mapped via PUD-level huge page" : "PUD changed during walk";
 	}
 
 	if (pud_bad(pude) != 0) {
@@ -367,7 +380,7 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 
 	mut_res->pmd_idx = pmd_index(vaddr);
 
-	pmd_t *pmd = pmd_offset(pud, vaddr);
+	pmd_t *pmd = pmd_offset(&pude, vaddr);
 	pmd_t pmde = pmdp_get_lockless(pmd);
 
 	mut_res->pmd_base_phys = pw_arch_extract_table_phys(pud_val(pude));
@@ -398,19 +411,18 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 		if (mut_mm_nullable != NULL && !is_hugetlb) {
 			ptl = pmd_lock(mut_mm_nullable, pmd);
 		}
-		*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
-
 		pmd_t cur = pmdp_get(pmd);
 
 		if (!pmd_leaf(cur) || !is_entry_present(pmd_val(cur)) ||
-		    pmd_pfn(cur) != pmd_pfn(pmde)) {
-			pw_unpin(mut_pin);
+		    pmd_pfn(cur) != pmd_pfn(pmde) || pmd_leaf_size(cur) != mut_res->page_size) {
+			mut_res->is_valid = 0;
+		} else if (mut_pin != NULL) {
+			*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
 		}
 		if (ptl != NULL) {
 			spin_unlock(ptl);
 		}
-		read_physical_content(mut_res, *mut_pin, mut_mm_nullable != NULL);
-		return "mapped via PMD-level huge page";
+		return mut_res->is_valid ? "mapped via PMD-level huge page" : "PMD changed during walk";
 	}
 
 	if (pmd_bad(pmde) != 0) {
@@ -420,7 +432,8 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 	mut_res->pte_idx = pte_index(vaddr);
 	mut_res->pte_base_phys = pw_arch_extract_table_phys(pmd_val(pmde));
 
-	pte_t pte_entry;
+	spinlock_t *pmd_ptl = NULL;
+	spinlock_t *ptl = NULL;
 
 	if (mut_mm_nullable != NULL) {
 		/*
@@ -437,7 +450,7 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 		 * that serialises a zap of this PTE. 64-bit arches have no highmem,
 		 * so pte_offset_kernel() needs no kmap.
 		 */
-		spinlock_t *pmd_ptl = pmd_lock(mut_mm_nullable, pmd);
+		pmd_ptl = pmd_lock(mut_mm_nullable, pmd);
 
 		pmde = pmdp_get(pmd);
 		if (pmd_none(pmde) != 0 || pmd_leaf(pmde) || pmd_bad(pmde) != 0) {
@@ -445,67 +458,53 @@ static const char *pw_walk_levels(struct pagewalker_result *mut_res,
 			return "PMD changed during walk (collapse race)";
 		}
 
-		spinlock_t *ptl = pte_lockptr(mut_mm_nullable, pmd);
+		mut_res->pmd_val = pmd_val(pmde);
+		mut_res->pmd_readback = read_entry_phys(mut_res->pmd_base_phys +
+							(mut_res->pmd_idx * ENTRY_SIZE));
+		mut_res->pte_base_phys = pw_arch_extract_table_phys(pmd_val(pmde));
+		ptl = pte_lockptr(mut_mm_nullable, pmd);
 
 		if (ptl != pmd_ptl) {
 			spin_lock_nested(ptl, SINGLE_DEPTH_NESTING);
 		}
+	}
 
-		pte_t *pte = pte_offset_kernel(pmd, vaddr);
+	pte_t *pte = pte_offset_kernel(&pmde, vaddr);
+	pte_t entry = ptep_get(pte);
 
-		pte_entry = ptep_get(pte);
-		/* Read back the PTE slot while the lock still pins the table. */
-		mut_res->pte_readback = read_entry_phys(mut_res->pte_base_phys +
-							(mut_res->pte_idx * ENTRY_SIZE));
-		if (pte_present(pte_entry) != 0) {
-			*mut_pin = pw_pin_frame(PFN_PHYS(pte_pfn(pte_entry)));
+	mut_res->pte_val = pte_val(entry);
+	mut_res->pte_readback = read_entry_phys(mut_res->pte_base_phys +
+						(mut_res->pte_idx * ENTRY_SIZE));
+	if (pte_present(entry) != 0) {
+		u64 size = pte_leaf_size(entry);
+
+		set_leaf(mut_res, vaddr, PFN_PHYS(pte_pfn(entry)), size, PW_LEAF_PTE,
+			 size != PAGE_SIZE);
+		if (mut_pin != NULL) {
+			*mut_pin = pw_pin_frame(mut_res->final_phys_addr);
 		}
-		if (ptl != pmd_ptl) {
-			spin_unlock(ptl);
-		}
-		spin_unlock(pmd_ptl);
-	} else {
-		/* Kernel walk: no collapse race, so read the leaf table directly. */
-		pte_t *pte = pte_offset_kernel(pmd, vaddr);
-
-		pte_entry = ptep_get(pte);
-		mut_res->pte_readback = read_entry_phys(mut_res->pte_base_phys +
-							(mut_res->pte_idx * ENTRY_SIZE));
-		if (pte_present(pte_entry) != 0) {
-			*mut_pin = pw_pin_frame(PFN_PHYS(pte_pfn(pte_entry)));
-
+		if (mut_mm_nullable == NULL) {
 			pte_t cur = ptep_get(pte);
 
-			if (pte_present(cur) == 0 || pte_pfn(cur) != pte_pfn(pte_entry)) {
-				pw_unpin(mut_pin);
+			if (pte_present(cur) == 0 || pte_pfn(cur) != pte_pfn(entry) ||
+			    pte_leaf_size(cur) != size) {
+				mut_res->is_valid = 0;
+				if (mut_pin != NULL) {
+					pw_unpin(mut_pin);
+				}
 			}
 		}
 	}
-
-	mut_res->pte_val = pte_val(pte_entry);
-
-	/*
-	 * Only a present entry maps real RAM. A non-none, non-present PTE is a
-	 * swap / migration entry whose bits are NOT a PFN; pte_present() also
-	 * keeps genuine PROT_NONE / NUMA-balancing pages (resident) as valid.
-	 */
-	if (pte_present(pte_entry) == 0) {
-		return "PTE not present (swapped out or unmapped)";
+	if (ptl != pmd_ptl) {
+		spin_unlock(ptl);
 	}
-
-	/*
-	 * pte_leaf_size() returns the base granule for an ordinary 4K PTE, but the
-	 * full contiguous span for an arm64 cont-PTE (64K) or a riscv NAPOT leaf
-	 * (64K). set_leaf() then rounds the base and widens the offset accordingly,
-	 * so a contiguous mapping resolves the correct physical address even when
-	 * the target offset lies above the base granule.
-	 */
-	u64 size = pte_leaf_size(pte_entry);
-
-	set_leaf(mut_res, vaddr, PFN_PHYS(pte_pfn(pte_entry)), size, PW_LEAF_PTE,
-		 size != PAGE_SIZE);
-	read_physical_content(mut_res, *mut_pin, mut_mm_nullable != NULL);
-	return (size != PAGE_SIZE) ? "mapped via PTE contiguous page" : "mapped via PTE 4K page";
+	if (pmd_ptl != NULL) {
+		spin_unlock(pmd_ptl);
+	}
+	if (mut_res->is_valid == 0) {
+		return "PTE not present or changed during walk";
+	}
+	return mut_res->is_contiguous ? "mapped via PTE contiguous page" : "mapped via PTE";
 }
 
 /*
@@ -528,7 +527,7 @@ static int perform_kernel_walk(struct pagewalker_result *mut_res)
 				    vaddr);
 		return 0;
 	}
-	if ((long)pw_arch_untag_addr(vaddr) >= 0) {
+	if (!pw_arch_is_kernel_addr(vaddr, mut_res->va_bits)) {
 		mut_res->is_valid = 0;
 		pr_info_ratelimited("kernel vaddr 0x%lx: rejected (not a kernel address)\n", vaddr);
 		return -EADDRNOTAVAIL;
@@ -537,6 +536,9 @@ static int perform_kernel_walk(struct pagewalker_result *mut_res)
 	struct folio *pin;
 	const char *reason = pw_walk_levels(mut_res, &pin, NULL, root);
 
+	if (mut_res->is_valid != 0) {
+		read_physical_content(mut_res, pin, false);
+	}
 	pw_unpin(&pin);
 
 	if (mut_res->is_valid != 0) {
@@ -561,6 +563,155 @@ static bool is_system_ram(u64 phys)
 	return page_is_ram(PHYS_PFN(phys)) != 0;
 }
 
+static struct mm_struct *pw_get_mm(u32 pid)
+{
+	if (pid == 0 || pid >= PID_MAX_LIMIT) {
+		return ERR_PTR(-EINVAL);
+	}
+
+	struct pid *ref = find_get_pid(pid);
+
+	if (ref == NULL) {
+		return ERR_PTR(-ESRCH);
+	}
+
+	struct task_struct *task = get_pid_task(ref, PIDTYPE_PID);
+
+	put_pid(ref);
+	if (task == NULL) {
+		return ERR_PTR(-ESRCH);
+	}
+
+	struct mm_struct *mm = get_task_mm(task);
+
+	put_task_struct(task);
+	return mm != NULL ? mm : ERR_PTR(-ESRCH);
+}
+
+static void pw_classify_phys(struct pagewalker_inspect_request *mut_req)
+{
+	u64 phys = mut_req->info.final_phys_addr;
+
+	if (is_system_ram(phys)) {
+		mut_req->mapping_flags |= PW_MAP_SYSTEM_RAM;
+		return;
+	}
+	if (region_intersects(phys, 1, IORESOURCE_MEM, IORES_DESC_NONE) != REGION_DISJOINT) {
+		mut_req->mapping_flags |= PW_MAP_IOMEM;
+	}
+#ifdef CONFIG_PCI
+	struct pci_dev *dev = pci_get_device(PCI_ANY_ID, PCI_ANY_ID, NULL);
+
+	while (dev != NULL) {
+		for (unsigned int bar = 0; bar < PCI_STD_NUM_BARS; ++bar) {
+			unsigned long flags = pci_resource_flags(dev, bar);
+			u64 start = pci_resource_start(dev, bar);
+			u64 end = pci_resource_end(dev, bar);
+
+			if ((flags & IORESOURCE_MEM) == 0 ||
+			    (flags & (IORESOURCE_UNSET | IORESOURCE_DISABLED)) != 0 ||
+			    phys < start || phys > end) {
+				continue;
+			}
+
+			mut_req->mapping_flags |= PW_MAP_PCI_BAR;
+			if (pci_is_pcie(dev)) {
+				mut_req->mapping_flags |= PW_MAP_PCIE;
+			}
+			mut_req->pci_domain = pci_domain_nr(dev->bus);
+			mut_req->pci_bus = dev->bus->number;
+			mut_req->pci_devfn = dev->devfn;
+			mut_req->pci_bar = bar;
+			mut_req->pci_start = start;
+			mut_req->pci_end = end;
+			pci_dev_put(dev);
+			return;
+		}
+		dev = pci_get_device(PCI_ANY_ID, PCI_ANY_ID, dev);
+	}
+#endif
+}
+
+static u32 pw_classify_vma(const struct vm_area_struct *vma)
+{
+	u32 flags = PW_MAP_VMA;
+
+	if (vma->vm_flags & VM_IO) {
+		flags |= PW_MAP_VMA_IO;
+	}
+	if (vma->vm_flags & VM_PFNMAP) {
+		flags |= PW_MAP_VMA_PFNMAP;
+	}
+	if (vma->vm_flags & VM_MIXEDMAP) {
+		flags |= PW_MAP_VMA_MIXEDMAP;
+	}
+	if (vma->vm_file != NULL) {
+		flags |= PW_MAP_VMA_FILE;
+	}
+	if (pw_vma_is_hugetlb(vma)) {
+		flags |= PW_MAP_VMA_HUGETLB;
+	}
+	return flags;
+}
+
+int perform_inspect(struct pagewalker_inspect_request *mut_req)
+{
+	if ((mut_req->flags & ~PW_INSPECT_F_KERNEL) != 0) {
+		return -EINVAL;
+	}
+
+	struct pagewalker_result *info = &mut_req->info;
+	unsigned long vaddr = mut_req->vaddr;
+
+	memset_after(mut_req, 0, vaddr);
+	info->target_vaddr = vaddr;
+	pw_set_geometry(info);
+
+	if (mut_req->flags & PW_INSPECT_F_KERNEL) {
+		if (!pw_arch_is_kernel_addr(vaddr, info->va_bits)) {
+			return -EADDRNOTAVAIL;
+		}
+
+		pgd_t *root = pw_arch_get_kernel_pgd();
+
+		if (root == NULL) {
+			return -EOPNOTSUPP;
+		}
+		pw_walk_levels(info, NULL, NULL, root);
+		if (info->is_valid != 0 && is_vmalloc_addr((void *)pw_arch_untag_addr(vaddr))) {
+			mut_req->mapping_flags |= PW_MAP_VMALLOC_RANGE;
+		}
+	} else {
+		if (!pw_arch_is_addr_representable(vaddr, info->va_bits)) {
+			return -EADDRNOTAVAIL;
+		}
+
+		struct mm_struct *mm = pw_get_mm(mut_req->pid);
+
+		if (IS_ERR(mm)) {
+			return PTR_ERR(mm);
+		}
+
+		if (mmap_read_lock_killable(mm) != 0) {
+			mmput(mm);
+			return -EINTR;
+		}
+		const struct vm_area_struct *vma = vma_lookup(mm, pw_arch_untag_addr(vaddr));
+
+		if (vma != NULL) {
+			mut_req->mapping_flags = pw_classify_vma(vma);
+			pw_walk_levels(info, NULL, mm, mm->pgd);
+		}
+		mmap_read_unlock(mm);
+		mmput(mm);
+	}
+
+	if (info->is_valid != 0) {
+		pw_classify_phys(mut_req);
+	}
+	return 0;
+}
+
 int perform_page_walk(struct pagewalker_result *mut_res, pid_t pid)
 {
 	/* Validate the request before acquiring any process resources. */
@@ -579,36 +730,23 @@ int perform_page_walk(struct pagewalker_result *mut_res, pid_t pid)
 		return -EADDRNOTAVAIL;
 	}
 
-	struct pid *pid_struct = find_get_pid(pid);
-	if (pid_struct == NULL) {
-		pr_info_ratelimited("pid %d: rejected (no such process)\n", pid);
-		return -ESRCH;
+	struct mm_struct *mm = pw_get_mm((u32)pid);
+
+	if (IS_ERR(mm)) {
+		pr_info_ratelimited("pid %d: rejected (no process address space)\n", pid);
+		return PTR_ERR(mm);
 	}
 
-	struct task_struct *task = get_pid_task(pid_struct, PIDTYPE_PID);
-
-	put_pid(pid_struct);
-	pid_struct = NULL;
-	if (task == NULL) {
-		pr_info_ratelimited("pid %d: rejected (task exited)\n", pid);
-		return -ESRCH;
+	if (mmap_read_lock_killable(mm) != 0) {
+		mmput(mm);
+		return -EINTR;
 	}
-
-	struct mm_struct *mm = get_task_mm(task);
-
-	put_task_struct(task);
-	task = NULL;
-	if (mm == NULL) {
-		pr_info_ratelimited("pid %d: rejected (no mm: kernel thread or exiting)\n", pid);
-		return -ESRCH;
-	}
-
-	mmap_read_lock(mm);
 
 	struct folio *pin;
 	const char *reason = pw_walk_levels(mut_res, &pin, mm, mm->pgd);
 
 	if (mut_res->is_valid != 0) {
+		read_physical_content(mut_res, pin, true);
 		pr_info_ratelimited("pid %d vaddr 0x%lx -> phys 0x%llx [%s]\n",
 				    pid, vaddr, mut_res->final_phys_addr, reason);
 	} else {
@@ -636,6 +774,10 @@ int perform_page_walk(struct pagewalker_result *mut_res, pid_t pid)
  */
 int perform_read(struct pagewalker_read_request *mut_req)
 {
+	if ((mut_req->flags & ~(PW_READ_F_KERNEL | PW_READ_F_ALLOW_MMIO)) != 0) {
+		return -EINVAL;
+	}
+
 	bool is_kernel = (mut_req->flags & PW_READ_F_KERNEL) != 0;
 	struct mm_struct *mm = NULL;
 	unsigned long vaddr = mut_req->vaddr;
@@ -648,6 +790,10 @@ int perform_read(struct pagewalker_read_request *mut_req)
 	memset(&mut_req->info, 0, sizeof(mut_req->info));
 	mut_req->info.target_vaddr = vaddr;
 
+	if (size != 0 && size - 1 > ULONG_MAX - vaddr) {
+		return -EOVERFLOW;
+	}
+
 	/*
 	 * Clamp to the per-call ceiling; the CLI loops for a larger dump. A direct
 	 * ioctl caller learns it was clamped via PW_STOP_TOOBIG.
@@ -657,30 +803,10 @@ int perform_read(struct pagewalker_read_request *mut_req)
 		mut_req->stopped = PW_STOP_TOOBIG;
 	}
 
-	/* Resolve the target process address space (kernel mode needs none). */
 	if (!is_kernel) {
-		if (mut_req->pid == 0 || mut_req->pid >= PID_MAX_LIMIT) {
-			return -EINVAL;
-		}
-
-		struct pid *pid_struct = find_get_pid((int)mut_req->pid);
-		if (pid_struct == NULL) {
-			return -ESRCH;
-		}
-
-		struct task_struct *task = get_pid_task(pid_struct, PIDTYPE_PID);
-
-		put_pid(pid_struct);
-		pid_struct = NULL;
-		if (task == NULL) {
-			return -ESRCH;
-		}
-
-		mm = get_task_mm(task);
-		put_task_struct(task);
-		task = NULL;
-		if (mm == NULL) {
-			return -ESRCH;
+		mm = pw_get_mm(mut_req->pid);
+		if (IS_ERR(mm)) {
+			return PTR_ERR(mm);
 		}
 	}
 
@@ -691,14 +817,25 @@ int perform_read(struct pagewalker_read_request *mut_req)
 	 * kernel read must name the high half: a user-half address would resolve
 	 * through the caller's own tables (x86/riscv) or a bogus TTBR1 index (arm64).
 	 */
-	if (!is_kernel) {
-		pw_set_geometry(&mut_req->info);
-		if (!pw_arch_is_addr_representable(vaddr, mut_req->info.va_bits)) {
-			mut_req->stopped = PW_STOP_NONCANON;
-			goto out_put_mm;
-		}
-	} else if ((long)pw_arch_untag_addr(vaddr) >= 0) {
+	pw_set_geometry(&mut_req->info);
+	if (is_kernel && (long)pw_arch_untag_addr(vaddr) >= 0) {
 		mut_req->stopped = PW_STOP_NOTKERNEL;
+		goto out_put_mm;
+	}
+
+	bool is_representable = is_kernel ?
+				pw_arch_is_kernel_addr(vaddr, mut_req->info.va_bits) :
+				pw_arch_is_addr_representable(vaddr, mut_req->info.va_bits);
+
+	if (!is_representable) {
+		mut_req->stopped = PW_STOP_NONCANON;
+		goto out_put_mm;
+	}
+
+	u8 __user *dst = u64_to_user_ptr(mut_req->ubuf);
+
+	if (size != 0 && (dst == NULL || !access_ok(dst, size))) {
+		ret = -EFAULT;
 		goto out_put_mm;
 	}
 
@@ -715,8 +852,14 @@ int perform_read(struct pagewalker_read_request *mut_req)
 	} else {
 		struct folio *pin;
 
-		mmap_read_lock(mm);
+		if (mmap_read_lock_killable(mm) != 0) {
+			ret = -EINTR;
+			goto out_put_mm;
+		}
 		pw_walk_levels(&mut_req->info, &pin, mm, mm->pgd);
+		if (mut_req->info.is_valid != 0) {
+			read_physical_content(&mut_req->info, pin, true);
+		}
 		mmap_read_unlock(mm);
 		pw_unpin(&pin);
 	}
@@ -731,10 +874,14 @@ int perform_read(struct pagewalker_read_request *mut_req)
 		goto out_put_mm;
 	}
 
-	bool is_mmio_allowed = (mut_req->flags & PW_READ_F_ALLOW_MMIO) != 0;
-	u8 __user *dst = (u8 __user *)((uintptr_t)mut_req->ubuf);
+	bool is_mmio_allowed = is_kernel && (mut_req->flags & PW_READ_F_ALLOW_MMIO) != 0;
 
 	while (done < size) {
+		if (signal_pending(current)) {
+			ret = -EINTR;
+			break;
+		}
+
 		unsigned long cur = vaddr + done;
 		unsigned long pgoff = cur & (PAGE_SIZE - 1);
 		size_t chunk = min_t(u64, size - done, PAGE_SIZE - pgoff);
@@ -749,7 +896,10 @@ int perform_read(struct pagewalker_read_request *mut_req)
 		if (is_kernel) {
 			pw_walk_levels(&step, &pin, NULL, kernel_pgd);
 		} else {
-			mmap_read_lock(mm);
+			if (mmap_read_lock_killable(mm) != 0) {
+				ret = -EINTR;
+				break;
+			}
 			pw_walk_levels(&step, &pin, mm, mm->pgd);
 			mmap_read_unlock(mm);
 		}
@@ -759,7 +909,9 @@ int perform_read(struct pagewalker_read_request *mut_req)
 			mut_req->stopped = PW_STOP_UNMAPPED;
 			break;
 		}
-		if (!is_mmio_allowed && !is_system_ram(step.final_phys_addr)) {
+		bool is_ram = is_system_ram(step.final_phys_addr);
+
+		if (!is_mmio_allowed && !is_ram) {
 			pw_unpin(&pin);
 			mut_req->stopped = PW_STOP_MMIO;
 			break;
@@ -767,7 +919,7 @@ int perform_read(struct pagewalker_read_request *mut_req)
 
 		bool has_faulted;
 
-		if (is_kernel && !is_system_ram(step.final_phys_addr)) {
+		if (!is_ram) {
 			/*
 			 * Non-RAM frame, explicitly allowed: there is no page to pin,
 			 * so read at the kernel VA (ioremap / fixmap); a fault is

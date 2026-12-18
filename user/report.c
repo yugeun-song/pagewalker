@@ -1,9 +1,15 @@
 #include "report.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "inspect.h"
+
+#define ADDRESS_BIT_COUNT (sizeof(__u64) * CHAR_BIT)
+#define REPORT_CELL_CAP (ADDRESS_BIT_COUNT + 3)
 
 #if defined(__x86_64__)
 /* x86-64 entry flags (low 12 + NX). Bit 7 is PS at PMD/PUD, PAT at PTE. */
@@ -452,7 +458,7 @@ static void convert_bits_to_str(char *mut_out, unsigned long long val, int bit_c
 static int emit_sep(char *mut_buf, int offset, int label_width, const int *col_widths,
                     int column_count)
 {
-    char dash[64];
+    char dash[REPORT_CELL_CAP];
 
     offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset, "+%s+",
                                fill(dash, label_width, '-'));
@@ -469,7 +475,7 @@ static int emit_sep(char *mut_buf, int offset, int label_width, const int *col_w
 static int emit_row(char *mut_buf, int offset, const char *label, int label_width,
                     const char *const *cells, const int *col_widths, int column_count)
 {
-    char centered[64];
+    char centered[REPORT_CELL_CAP];
 
     offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset, "|%s|",
                                center(centered, sizeof(centered), label_width, label));
@@ -514,7 +520,7 @@ const char *get_leaf_level_name(unsigned int level)
 
 /* Render the full walk report into `mut_buf` (BUFFER_SIZE bytes); returns length. */
 int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned int pid,
-                 int is_kernel_mode)
+                 int is_kernel_mode, int has_sample)
 {
     struct level_info levels[5];
     int level_count = select_levels(levels, res);
@@ -618,8 +624,8 @@ int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned in
     fields[field_count].bit_count = offset_bits;
     ++field_count;
 
-    char hex_texts[9][16];
-    char binary_texts[9][48];
+    char hex_texts[9][2 + (ADDRESS_BIT_COUNT + 3) / 4 + 1];
+    char binary_texts[9][ADDRESS_BIT_COUNT + 1];
 
     for (int i = 0; i < field_count; ++i) {
         snprintf(hex_texts[i], sizeof(hex_texts[i]), "0x%0*llx", (fields[i].bit_count + 3) / 4,
@@ -753,11 +759,12 @@ int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned in
                                    "  Offset         : 0x%llx\n", res->page_offset);
         offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset,
                                    "  Final Phys Addr: 0x%llx\n\n", res->final_phys_addr);
-        offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset,
-                                   "[VERIFICATION]\n");
-        offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset,
-                                   "  Content at Phys: 0x%016llx  (u64, little-endian; bytes appear reversed in a dump)\n",
-                                   res->value_at_phys);
+        if (has_sample != 0) {
+            offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset,
+                                       "[VERIFICATION]\n"
+                                       "  Content at Phys: 0x%016llx  (u64, little-endian; bytes appear reversed in a dump)\n",
+                                       res->value_at_phys);
+        }
     } else {
         offset += append_formatted(mut_buf + offset, BUFFER_SIZE - offset,
                                    "[FINAL RESULT]\n  Translation Stopped (Page Fault / Not Mapped / Swapped Out)\n");
@@ -766,4 +773,72 @@ int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned in
                                "--------------------------------------------------------\n");
 
     return offset;
+}
+
+static const char *get_kernel_area_name(enum pw_kernel_area area)
+{
+    switch (area) {
+    case PW_AREA_IOREMAP:
+        return "ioremap";
+    case PW_AREA_VMALLOC:
+        return "vmalloc";
+    case PW_AREA_VMAP:
+        return "vmap";
+    case PW_AREA_OTHER:
+        return "other vmalloc area";
+    case PW_AREA_NONE:
+        return "no matching entry in /proc/vmallocinfo";
+    case PW_AREA_UNKNOWN:
+        return "unknown (unavailable or inconsistent /proc/vmallocinfo)";
+    }
+    return "unknown";
+}
+
+void print_mapping(const struct pagewalker_inspect_request *req)
+{
+    unsigned int flags = req->mapping_flags;
+
+    printf("\n=== Mapping Attributes ===\n");
+    if ((req->flags & PW_INSPECT_F_KERNEL) == 0 && (flags & PW_MAP_VMA) == 0) {
+        printf("  VMA flags  : no VMA covers the address\n");
+    } else if ((flags & PW_MAP_VMA) != 0) {
+        unsigned int special = PW_MAP_VMA_IO | PW_MAP_VMA_PFNMAP | PW_MAP_VMA_MIXEDMAP |
+                               PW_MAP_VMA_FILE | PW_MAP_VMA_HUGETLB;
+
+        printf("  VMA flags  :%s%s%s%s%s%s\n",
+               (flags & PW_MAP_VMA_IO) != 0 ? " IO" : "",
+               (flags & PW_MAP_VMA_PFNMAP) != 0 ? " PFNMAP" : "",
+               (flags & PW_MAP_VMA_MIXEDMAP) != 0 ? " MIXEDMAP" : "",
+               (flags & PW_MAP_VMA_FILE) != 0 ? " FILE" : "",
+               (flags & PW_MAP_VMA_HUGETLB) != 0 ? " HUGETLB" : "",
+               (flags & special) == 0 ? " ordinary anonymous VMA" : "");
+    }
+    if (req->info.is_valid == 0) {
+        printf("  Backing    : unresolved (no present leaf)\n");
+        return;
+    }
+    if ((req->flags & PW_INSPECT_F_KERNEL) != 0) {
+        unsigned long long vaddr = req->vaddr;
+#if defined(__aarch64__)
+        vaddr |= 0xFF00000000000000ULL;
+#endif
+        enum pw_kernel_area area = find_kernel_area(vaddr, req->info.final_phys_addr);
+
+        if ((flags & PW_MAP_VMALLOC_RANGE) != 0) {
+            printf("  VA range   : vmalloc/ioremap\n");
+        }
+        printf("  Allocation : %s\n", get_kernel_area_name(area));
+    }
+    if ((flags & PW_MAP_PCI_BAR) != 0) {
+        printf("  Backing    : %s memory BAR %u (%04x:%02x:%02x.%u) [0x%llx-0x%llx]\n",
+               (flags & PW_MAP_PCIE) != 0 ? "PCIe" : "PCI", req->pci_bar,
+               req->pci_domain, req->pci_bus, req->pci_devfn >> 3, req->pci_devfn & 7U,
+               req->pci_start, req->pci_end);
+    } else if ((flags & PW_MAP_SYSTEM_RAM) != 0) {
+        printf("  Backing    : System RAM\n");
+    } else if ((flags & PW_MAP_IOMEM) != 0) {
+        printf("  Backing    : registered I/O memory or reserved resource\n");
+    } else {
+        printf("  Backing    : unknown physical resource\n");
+    }
 }

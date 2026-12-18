@@ -1,5 +1,8 @@
 obj-m += pagewalker.o
 pagewalker-objs := pagewalker_device.o walk.o
+ifeq ($(TEST_FIXTURE),1)
+obj-m += pagewalker_fixture.o
+endif
 
 PROFILE ?= debug
 ifneq ($(words $(filter debug release,$(PROFILE))) $(words $(PROFILE)),1 1)

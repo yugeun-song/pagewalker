@@ -1,8 +1,8 @@
 STD := gnu11
 SUPPORTED_ARCHES := x86_64 aarch64 riscv64
 PROGRAMS := pagewalkerctl selftest
-pagewalkerctl_SRCS := user/pagewalkerctl.c user/report.c user/dump.c user/symbols.c user/read.c
-selftest_SRCS := user/selftest.c
+pagewalkerctl_SRCS := user/pagewalkerctl.c user/report.c user/dump.c user/symbols.c user/read.c user/inspect.c
+selftest_SRCS := user/selftest.c user/selftest_vm.c user/inspect.c
 selftest_STATIC := 1
 
 ifneq ($(LLVM),)
@@ -90,12 +90,13 @@ EXTRA_HELP_GOALS := \
 	'  user          the user programs with the PROFILE flags'
 EXTRA_HELP_VARIABLES := \
 	'  KDIR=<dir>             kernel build tree (default: running kernel)' \
+	'  TEST_FIXTURE=1         also build pagewalker_fixture.ko for VM tests' \
 	'  ARCH=<arch>            module target architecture (default: from KDIR)' \
 	'  CROSS_COMPILE=, LLVM=  module toolchain (default: from KDIR); another compiler' \
 	'                         builds against a copy of KDIR reconfigured in build/kernel/'
 
 EXTRA_COMPLETION_GOALS := kernel user module-debug module-release module-compdb
-EXTRA_COMPLETION_OPTIONS := KDIR= KVER= ARCH= KBUILD_MODPOST_WARN=0 KBUILD_MODPOST_WARN=1
+EXTRA_COMPLETION_OPTIONS := KDIR= KVER= ARCH= KBUILD_MODPOST_WARN=0 KBUILD_MODPOST_WARN=1 TEST_FIXTURE=1
 
 include build.mk
 
@@ -104,6 +105,8 @@ ifndef MK_SEQUENTIAL
 .PHONY: kernel user module-debug module-release module-compdb module-clean module-clean-index
 
 module_output = $(BIN_DIR)/$(call kinfo,artifactarch)-linux-$(call kinfo,compiler)/modules/$(1)/$(call kinfo,release)
+
+$(foreach mode,debug release,$(call mk_bin,$(mode),selftest)): private LDLIBS += -pthread
 
 kernel: module-$(PROFILE)
 
@@ -116,6 +119,7 @@ module-debug: | $(RETARGET)
 	$(KMAKE) PROFILE=debug
 	@python3 kernel/check-kernel-tree.py elf '$(KBUILD_DIR)' kernel/pagewalker.ko
 	@install -Dm644 kernel/pagewalker.ko '$(call module_output,debug)/pagewalker.ko'
+	@$(if $(filter 1,$(TEST_FIXTURE)),install -Dm644 kernel/pagewalker_fixture.ko '$(call module_output,debug)/pagewalker_fixture.ko',:)
 	@echo "=> debug module: $(call module_output,debug)/pagewalker.ko for $(KTARGET)"
 	@$(if $(filter debug,$(PROFILE)),$(KREFRESH),:)
 
@@ -124,6 +128,7 @@ module-release: | $(RETARGET)
 	@python3 kernel/check-kernel-tree.py elf '$(KBUILD_DIR)' kernel/pagewalker.ko
 	@install -Dm644 kernel/pagewalker.ko '$(call module_output,release)/pagewalker.ko'
 	@install -Dm644 kernel/pagewalker.ko.debug '$(call module_output,release)/pagewalker.ko.debug'
+	@$(if $(filter 1,$(TEST_FIXTURE)),install -Dm644 kernel/pagewalker_fixture.ko '$(call module_output,release)/pagewalker_fixture.ko',:)
 	@echo "=> release module: $(call module_output,release)/pagewalker.ko and its debug symbols" \
 	    "for $(KTARGET)"
 	@$(if $(filter release,$(PROFILE)),$(KREFRESH),:)

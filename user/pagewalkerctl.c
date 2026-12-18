@@ -11,7 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include "../include/pagewalker_common.h"
@@ -21,25 +20,28 @@
 #include "report.h"
 #include "symbols.h"
 
-static void print_usage(const char *prog_name)
+static void print_usage(FILE *mut_stream, const char *prog_name)
 {
-    fprintf(stderr,
+    fprintf(mut_stream,
             "Usage:\n"
-            "  %s [options] <pid> <address|symbol> [size]\n"
-            "  %s [options] -k <symbol|0xaddr> [size]\n"
+            "  %s [dump options] <pid> <address|symbol> [size]\n"
+            "  %s [dump options] -k <0xaddr|symbol> [size]\n"
+            "  %s --inspect <pid> <address|symbol>\n"
+            "  %s -k --inspect <0xaddr|symbol>\n"
             "\n"
-            "Walk the page tables for one address and, when a size is given, dump\n"
-            "that many bytes of the mapped memory. For a process the target may be a\n"
-            "hex address or the name of a global/static symbol in that process (a\n"
-            "local/stack/heap variable has no symbol; pass its runtime %%p address).\n"
+            "Walk one virtual address. With size, dump up to that many bytes.\n"
+            "Process addresses are hexadecimal or global/static ELF symbols.\n"
+            "For local, stack, or heap data, use the address from the running process.\n"
+            "Kernel addresses use a 0x prefix or a symbol from /proc/kallsyms.\n"
             "\n"
-            "Options:\n"
-            "  -k, --kernel        target the kernel address space; the first argument\n"
-            "                      is a kernel symbol name (resolved via /proc/kallsyms)\n"
-            "                      or a 0x-prefixed kernel address (e.g. _text, memblock,\n"
-            "                      swapper_pg_dir)\n"
-            "  -f, --format FMT    dump format: hex (default), raw, or cjk\n"
-            "  -x, --hex           hexdump with an ASCII gutter (the default)\n"
+            "Walk options:\n"
+            "  -k, --kernel        walk the kernel address space; no PID argument\n"
+            "      --inspect       report mapping attributes without reading target bytes\n"
+            "  -h, --help          show this help\n"
+            "\n"
+            "Dump options:\n"
+            "  -f, --format FMT    hex (default), raw, or cjk (alias: utf8)\n"
+            "  -x, --hex           hexdump with an ASCII gutter\n"
             "  -c, --cjk           hexdump with a UTF-8 / CJK-aware text gutter\n"
             "  -r, --raw           raw bytes to stdout, for piping (refuses a TTY)\n"
             "  -F, --force         allow raw output even when stdout is a terminal\n"
@@ -47,13 +49,12 @@ static void print_usage(const char *prog_name)
             "  -g, --group N       bytes per hex group; 0 disables grouping (default 8)\n"
             "  -u, --upper         uppercase hex digits\n"
             "      --no-report     print only the byte dump, not the walk report\n"
-            "      --allow-mmio    permit reads of non-System-RAM (MMIO / reserved);\n"
-            "                      by default such a page is refused to avoid device\n"
-            "                      side effects\n"
-            "  -h, --help          show this help\n"
+            "      --allow-mmio    permit non-System-RAM reads with --kernel\n"
             "\n"
-            "size accepts decimal, 0x hex, 0b binary, and K/M/G suffixes (e.g. 256, 0x40, 2K).\n",
-            prog_name, prog_name);
+            "size accepts decimal, 0x hex, 0b binary, and K/M/G suffixes (e.g. 256, 0x40, 2K).\n"
+            "Use --inspect without a size or dump options.\n"
+            "Memory operations require CAP_SYS_RAWIO. Run them only in a disposable VM.\n",
+            prog_name, prog_name, prog_name, prog_name);
 }
 
 static unsigned int get_system_pid_max(void)
@@ -71,6 +72,49 @@ static unsigned int get_system_pid_max(void)
     return max;
 }
 
+static int parse_decimal(unsigned int *mut_value, const char *text, unsigned int min,
+                         unsigned int max)
+{
+    for (const char *digit = text; *digit != '\0'; ++digit) {
+        if (isdigit((unsigned char)*digit) == 0) {
+            return -1;
+        }
+    }
+
+    if (text[0] == '\0') {
+        return -1;
+    }
+    errno = 0;
+    unsigned long value = strtoul(text, NULL, BASE_DECIMAL);
+
+    if (errno != 0 || value < min || value > max) {
+        return -1;
+    }
+    *mut_value = (unsigned int)value;
+    return 0;
+}
+
+static void print_ioctl_error(const char *operation, int error)
+{
+    switch (error) {
+    case EPROTO:
+        fprintf(stderr, "Error: %s returned an invalid reply.\n", operation);
+        break;
+    case ENOTTY:
+        fprintf(stderr, "Error: %s is unsupported by the loaded pagewalker module.\n", operation);
+        break;
+    case ESHUTDOWN:
+        fprintf(stderr, "Error: pagewalker dropped the session during %s.\n", operation);
+        break;
+    case EINTR:
+        fprintf(stderr, "Error: %s was interrupted.\n", operation);
+        break;
+    default:
+        fprintf(stderr, "Error: %s: %s\n", operation, strerror(error));
+        break;
+    }
+}
+
 int main(int argc, char *argv[])
 {
     check_abi_layout();
@@ -79,14 +123,17 @@ int main(int argc, char *argv[])
     int is_forced = 0;
     int is_mmio_allowed = 0;
     int should_skip_report = 0;
-    int cols = 16;
-    int group = 8;
+    int should_inspect = 0;
+    int has_dump_options = 0;
+    unsigned int cols = 16;
+    unsigned int group = 8;
     int is_uppercase = 0;
     enum out_fmt fmt = FMT_HEX;
 
     enum {
         OPT_ALLOW_MMIO = 1000,
         OPT_NO_REPORT,
+        OPT_INSPECT,
     };
     static struct option s_long_options[] = {
         { "help", no_argument, NULL, 'h' },
@@ -101,14 +148,18 @@ int main(int argc, char *argv[])
         { "group", required_argument, NULL, 'g' },
         { "allow-mmio", no_argument, NULL, OPT_ALLOW_MMIO },
         { "no-report", no_argument, NULL, OPT_NO_REPORT },
+        { "inspect", no_argument, NULL, OPT_INSPECT },
         { NULL, 0, NULL, 0 },
     };
 
     for (int opt = getopt_long(argc, argv, "hkrxcFuf:w:g:", s_long_options, NULL); opt != -1;
          opt = getopt_long(argc, argv, "hkrxcFuf:w:g:", s_long_options, NULL)) {
+        if (opt != 'k' && opt != 'h' && opt != OPT_INSPECT) {
+            has_dump_options = 1;
+        }
         switch (opt) {
         case 'h':
-            print_usage(argv[0]);
+            print_usage(stdout, argv[0]);
             return 0;
         case 'k':
             is_kernel = 1;
@@ -134,28 +185,21 @@ int main(int argc, char *argv[])
         case OPT_NO_REPORT:
             should_skip_report = 1;
             break;
-        case 'w': {
-            char *end = NULL;
-            long value = strtol(optarg, &end, 10);
-
-            if (*end != '\0' || value < 1 || value > 256) {
+        case OPT_INSPECT:
+            should_inspect = 1;
+            break;
+        case 'w':
+            if (parse_decimal(&cols, optarg, 1, 256) < 0) {
                 fprintf(stderr, "Error: --cols must be 1..256.\n");
                 return EXIT_FAILURE;
             }
-            cols = (int)value;
             break;
-        }
-        case 'g': {
-            char *end = NULL;
-            long value = strtol(optarg, &end, 10);
-
-            if (*end != '\0' || value < 0 || value > 256) {
+        case 'g':
+            if (parse_decimal(&group, optarg, 0, 256) < 0) {
                 fprintf(stderr, "Error: --group must be 0..256 (0 = no grouping).\n");
                 return EXIT_FAILURE;
             }
-            group = (int)value;
             break;
-        }
         case 'f':
             if (strcmp(optarg, "hex") == 0) {
                 fmt = FMT_HEX;
@@ -169,7 +213,7 @@ int main(int argc, char *argv[])
             }
             break;
         default:
-            print_usage(argv[0]);
+            print_usage(stderr, argv[0]);
             return EXIT_FAILURE;
         }
     }
@@ -179,6 +223,24 @@ int main(int argc, char *argv[])
     unsigned long long start = 0;
     unsigned long long size = 0;
     int has_size = 0;
+
+    int required_operands = is_kernel != 0 ? 1 : 2;
+    if (should_inspect != 0 && (operand_count != required_operands || has_dump_options != 0)) {
+        fprintf(stderr, "Error: --inspect requires an address without a size or dump options.\n");
+        return EXIT_FAILURE;
+    }
+    if (is_mmio_allowed != 0 && is_kernel == 0) {
+        fprintf(stderr, "Error: --allow-mmio requires --kernel.\n");
+        return EXIT_FAILURE;
+    }
+    if (fmt == FMT_RAW && operand_count == required_operands) {
+        fprintf(stderr, "Error: raw output requires a size.\n");
+        return EXIT_FAILURE;
+    }
+    if (operand_count >= required_operands && argv[optind + required_operands - 1][0] == '\0') {
+        fprintf(stderr, "Error: expected an address or symbol.\n");
+        return EXIT_FAILURE;
+    }
 
     if (is_kernel != 0) {
         if (operand_count < 1 || operand_count > 2) {
@@ -222,19 +284,14 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        char *endptr = NULL;
-
-        errno = 0;
-        long pid_long = strtol(argv[optind], &endptr, BASE_DECIMAL);
-        if (errno != 0 || *endptr != '\0' || argv[optind][0] == '\0' || pid_long <= 0) {
+        if (parse_decimal(&pid, argv[optind], 1, UINT_MAX) < 0) {
             fprintf(stderr, "Error: Invalid PID.\n");
             return EXIT_FAILURE;
         }
-        if ((unsigned long)pid_long > get_system_pid_max()) {
+        if (pid > get_system_pid_max()) {
             fprintf(stderr, "Error: PID out of range.\n");
             return EXIT_FAILURE;
         }
-        pid = (unsigned int)pid_long;
 
         /*
          * The target is a hex address, or a symbol resolved against the process
@@ -244,23 +301,10 @@ int main(int argc, char *argv[])
          * kernel only ever sees a (pid, address) pair.
          */
         const char *target = argv[optind + 1];
-        const char *digits = target;
-        int is_hex = target[0] != '\0';
+        int has_hex_prefix = target[0] == '0' && (target[1] == 'x' || target[1] == 'X');
+        int is_hex = target[0] != '\0' && target[strspn(target, "0123456789abcdefABCDEF")] == '\0';
 
-        if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
-            digits += 2;
-        }
-        if (*digits == '\0') {
-            is_hex = 0;
-        }
-        for (; *digits != '\0'; ++digits) {
-            if (isxdigit((unsigned char)*digits) == 0) {
-                is_hex = 0;
-                break;
-            }
-        }
-
-        if (is_hex != 0) {
+        if (has_hex_prefix != 0 || is_hex != 0) {
             if (parse_vaddr(&start, target) != 0) {
                 fprintf(stderr, "Error: Invalid Address.\n");
                 return EXIT_FAILURE;
@@ -286,6 +330,10 @@ int main(int argc, char *argv[])
 
     if (size > (256ULL << 20)) {
         fprintf(stderr, "Error: size too large (max 256 MiB per invocation).\n");
+        return EXIT_FAILURE;
+    }
+    if (size != 0 && size - 1 > ULLONG_MAX - start) {
+        fprintf(stderr, "Error: the address range exceeds the virtual address space.\n");
         return EXIT_FAILURE;
     }
 
@@ -315,6 +363,27 @@ int main(int argc, char *argv[])
     int ret_code = EXIT_FAILURE;
     unsigned char *data = NULL;
 
+    if (should_inspect != 0) {
+        unsigned int flags = (is_kernel != 0) ? PW_INSPECT_F_KERNEL : 0;
+        struct pagewalker_inspect_request request = {
+            .pid = pid,
+            .flags = flags,
+            .vaddr = start,
+        };
+        char buf[BUFFER_SIZE];
+
+        int status = pagewalker_ioctl(fd, PAGEWALKER_IOC_INSPECT, &request);
+        if (status < 0 || is_valid_inspect_reply(&request, pid, flags, start) == 0) {
+            print_ioctl_error("INSPECT", status < 0 ? -status : EPROTO);
+            goto out_close_fd;
+        }
+        build_report(buf, &request.info, pid, is_kernel, 0);
+        printf("%s", buf);
+        print_mapping(&request);
+        ret_code = 0;
+        goto out_close_fd;
+    }
+
     /* Legacy path: a process walk with no dump uses command 1 verbatim. */
     if (is_kernel == 0 && has_size == 0) {
         struct pagewalker_request req;
@@ -324,8 +393,9 @@ int main(int argc, char *argv[])
         req.pid = pid;
         req.info.target_vaddr = start;
 
-        if (ioctl(fd, PAGEWALKER_IOC_GET_INFO, &req) < 0) {
-            switch (errno) {
+        int status = pagewalker_ioctl(fd, PAGEWALKER_IOC_GET_INFO, &req);
+        if (status < 0) {
+            switch (-status) {
             case ESRCH:
                 fprintf(stderr, "Error: PID %u not found.\n", req.pid);
                 break;
@@ -336,13 +406,17 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Error: PID %u is out of range.\n", req.pid);
                 break;
             default:
-                perror("ioctl");
+                print_ioctl_error("GET_INFO", -status);
                 break;
             }
             goto out_close_fd;
         }
+        if (req.pid != pid || req.padding != 0 || is_valid_walk_reply(&req.info, start) == 0) {
+            print_ioctl_error("GET_INFO", EPROTO);
+            goto out_close_fd;
+        }
 
-        build_report(buf, &req.info, req.pid, 0);
+        build_report(buf, &req.info, req.pid, 0, 1);
         printf("%s", buf);
         ret_code = 0;
         goto out_close_fd;
@@ -378,8 +452,7 @@ int main(int argc, char *argv[])
                         "Error: kernel-space walk is not supported on this arm64 configuration (52-bit PA / LPA2).\n");
                 break;
             default:
-                errno = -status;
-                perror("ioctl");
+                print_ioctl_error("READ", -status);
                 break;
             }
             goto out_free_data;
@@ -408,7 +481,7 @@ int main(int argc, char *argv[])
             char buf[BUFFER_SIZE];
 
             if (should_skip_report == 0) {
-                build_report(buf, &info, pid, is_kernel);
+                build_report(buf, &info, pid, is_kernel, 1);
                 printf("%s", buf);
             }
             if (size != 0) {
@@ -429,7 +502,8 @@ int main(int argc, char *argv[])
                     printf("  (stopped: %s)\n", describe_stop_reason(stopped));
                 }
                 printf("\n");
-                dump_bytes(stdout, data, (size_t)got, fmt == FMT_CJK, cols, group, is_uppercase);
+                dump_bytes(stdout, data, (size_t)got, fmt == FMT_CJK,
+                           (int)cols, (int)group, is_uppercase);
             }
         }
 

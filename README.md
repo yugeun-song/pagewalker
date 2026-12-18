@@ -89,7 +89,13 @@ make help                                         # all goals and variables
 
 ### Usage
 
-Root and `CAP_SYS_RAWIO` are required (`/dev/pagewalker` is mode `0600`):
+Use `pagewalkerctl --help` for the command syntax and available options.
+In Bash or Zsh, run `source scripts/shell-completion.sh` from the checkout.
+Tab completes options, format values, process IDs, and kernel symbols after
+`-k`. Completion works with `pagewalkerctl` on `PATH` and with a path to the
+built binary.
+
+Memory operations require root and `CAP_SYS_RAWIO` (`/dev/pagewalker` is mode `0600`):
 
 ```bash
 PW=./bin/x86_64-linux-gcc/debug/pagewalkerctl
@@ -109,15 +115,32 @@ sudo rmmod pagewalker
 | `-g, --group N` | bytes per hex group (`0` disables, default `8`) |
 | `-u, --upper` | uppercase hex |
 | `--no-report` | print byte dump only |
+| `--inspect` | classify a virtual address and report its page-table walk without reading bytes at that address |
 | `--allow-mmio` | permit non-System-RAM frames on `-k` reads (off by default to avoid MMIO side effects) |
 
 Process symbol resolution reads `.symtab` then `.dynsym` through `/proc/<pid>/root/…` (PIE/ASLR- and container-safe). File-scope globals/statics have ELF symbols; stack/heap locals require their runtime `%p` address.
 
 ```bash
 sudo $PW -k _text 64                                         # kernel text hexdump
+sudo $PW -k --inspect _text                                  # kernel mapping attributes without a byte read
 sudo $PW "$(pgrep -n bash)" environ 32 -c                    # process global symbol
 sudo $PW -k _text 64 --raw | objdump -D -b binary -m i386:x86-64 -
 ```
+
+Pass `--inspect` with a kernel address or a process address. It reports System
+RAM, registered I/O memory, or a matching assigned PCI memory BAR. A BAR match
+includes the domain, bus, device, function, BAR number and inclusive physical
+range, and distinguishes PCIe devices. Process inspection also reports `IO`,
+`PFNMAP`, `MIXEDMAP`, file and HugeTLB VMA attributes even if no leaf is present.
+These attributes describe the VMA and current backing independently.
+
+For kernel addresses, the CLI matches the virtual address with `/proc/vmallocinfo`
+to identify `ioremap`, `vmalloc`, or `vmap` allocations. A kernel that hashes or
+hides those addresses can still report PCI and RAM backing and the vmalloc
+address range. The allocation type remains unknown in that case. The kernel walk,
+PCI resource lookup, and procfs lookup can observe different moments if the
+mapping changes. A BAR match establishes physical range membership, and the
+`ioremap` label comes from Linux's allocation metadata.
 
 ## Verification
 
@@ -125,9 +148,29 @@ Use `python3 scripts/runtime.py run <path>` or `debug <path>` to open an existin
 userspace binary. Boot the static self-test in a VM with the matching kernel
 and module.
 
-- `make selftest` builds a static, granule-agnostic test binary. Booted as PID 1 in a QEMU VM, it loads `pagewalker.ko` and validates 4 KiB / 64 KiB (cont-PTE / NAPOT) / 2 MiB / 1 GiB mappings, kernel `_text` reads, and unmapped/non-canonical rejections across x86-64, arm64, and riscv64.
+- `make selftest` builds a static test binary. The guest checks each available HugeTLB size, THP collapse and split, kernel text reads, bulk read limits, sparse addresses across page-table levels, and concurrent walks and remaps. The seeded test combines anonymous, read-only, file-backed, lazy, and unmapped pages. It checks entry read-back, `/proc/self/pagemap` PFNs, and byte counts and contents across page boundaries.
+- `make kernel TEST_FIXTURE=1` also builds `pagewalker_fixture.ko`. The fixture checks the linear map, `vmalloc`, PCI and PCIe kernel `ioremap` regions, and process mappings of the same BARs. It verifies that default reads stop at MMIO, including in process space when a caller sets the MMIO override bit.
 - `python3 scripts/tools.py --help` lists audit, source checks, and editor commands.
 - `make compdb` generates both root (`user/`) and `kernel/compile_commands.json` (stripped of GCC-only flags via `kernel/clang-compdb.py` and normalized through `/usr/src/linux` when present). `.clangd` disables `UnusedIncludes` for kernel/glibc internal header false positives. Use `python3 scripts/tools.py index --merge` for editor indexes.
+
+The VM runner takes an existing kernel image, the matching modules and the
+static self-test for the guest architecture. It creates and removes its own
+initramfs and boots without a disk or network interface.
+
+```bash
+python3 scripts/test-vm.py --arch x86_64 --kernel "$KERNEL_IMAGE" \
+    --module "$PAGEWALKER_KO" --fixture "$FIXTURE_KO" --selftest "$SELFTEST" \
+    --memory 2304 --append hugepagesz=1G --append hugepages=1 \
+    --require-case 1048576K --require-case thp
+```
+
+Use `--seed` and `--iterations` to replay or extend the seeded matrix. Use
+`--cpu`, `--append` and `--expect-level` to select and verify guest paging
+geometry. Cases unavailable on a particular guest report `SKIP`. Add
+`--require-case NAME` to require specific coverage. With `--fixture`, the
+runner exposes the test guest's vmalloc addresses and requires both PCI
+devices. Pass `--cli` with a static `pagewalkerctl` to verify its inspection
+output in the same guest.
 
 ## Features and limitations
 
@@ -138,12 +181,33 @@ and module.
 - **Limitations**:
   - arm64 52-bit PA (`CONFIG_ARM64_PA_BITS_52`) kernel walks return `-EOPNOTSUPP`.
   - `pagewalker.ko` is unsigned; sign and enroll a MOK under Secure Boot / kernel lockdown.
-  - `--allow-mmio` applies to kernel (`-k`) reads only; process direct-map MMIO reads stop with a fault.
+  - `--allow-mmio` applies to kernel (`-k`) reads only. Process MMIO reads stop with `PW_STOP_MMIO`.
   - Snapshot semantics: each frame is pinned while copied, but a running target can modify memory between pages of a multi-page dump, and offline/DAX frames cannot be pinned.
 
 ### Direct ioctl integration
 
-Include `include/pagewalker_common.h`, open `PAGEWALKER_PATH` (`/dev/pagewalker`), populate `struct pagewalker_request` (`pid` and `info.target_vaddr`), and issue `ioctl(fd, PAGEWALKER_IOC_GET_INFO, &req)`.
+Include `include/pagewalker_common.h` and open `PAGEWALKER_PATH` (`/dev/pagewalker`).
+For `PAGEWALKER_IOC_GET_INFO`, set `pid` and `info.target_vaddr` in
+`struct pagewalker_request`. For `PAGEWALKER_IOC_INSPECT`, set `vaddr` and
+either `pid` or `PW_INSPECT_F_KERNEL` in `struct pagewalker_inspect_request`.
+Inspection returns the translation and `mapping_flags`. `PW_MAP_PCI_BAR`
+marks valid `pci_*` metadata. `info.value_at_phys` is zero for inspection.
+
+The driver tracks a session per open file description. A malformed request,
+failed user-buffer copy, or interrupted active read drops that session. The
+first failing call reports its specific error or address stop reason. Later
+calls return `ESHUTDOWN`, including calls through `dup()` or inherited aliases.
+An independent `open()` starts a new session. A normal unmapped address, a
+partial read stopped at a hole or MMIO boundary, and a target process exit
+leave the session usable. If an ioctl returns an error, discard its result and
+any bytes it may have written to the destination. The CLI also discards results
+with inconsistent response fields and closes its descriptor.
+
+Independent sessions can issue requests concurrently. A shared session admits
+one active ioctl at a time. `poll()` and `epoll()` report `POLLOUT` when the
+session can admit a request and `POLLERR | POLLHUP` when it has dropped. With
+`O_NONBLOCK`, an ioctl returns `EAGAIN` if another call occupies the session.
+Once admitted, the ioctl runs synchronously and returns its own reply.
 
 ## Coding style
 

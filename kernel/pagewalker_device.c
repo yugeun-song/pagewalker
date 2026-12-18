@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: 0BSD */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/atomic.h>
 #include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/init.h>
+#include <linux/minmax.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/poll.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/stddef.h>
@@ -65,13 +68,33 @@ _Static_assert(offsetof(struct pagewalker_read_request, bytes_read) == 32, "page
 _Static_assert(offsetof(struct pagewalker_read_request, stopped) == 40, "pagewalker ABI layout");
 _Static_assert(offsetof(struct pagewalker_read_request, pad) == 44, "pagewalker ABI layout");
 _Static_assert(offsetof(struct pagewalker_read_request, info) == 48, "pagewalker ABI layout");
+_Static_assert(sizeof(struct pagewalker_inspect_request) == 304, "pagewalker ABI layout");
+_Static_assert(offsetof(struct pagewalker_inspect_request, vaddr) == 8, "pagewalker ABI layout");
+_Static_assert(offsetof(struct pagewalker_inspect_request, mapping_flags) == 16, "pagewalker ABI layout");
+_Static_assert(offsetof(struct pagewalker_inspect_request, pci_start) == 40, "pagewalker ABI layout");
+_Static_assert(offsetof(struct pagewalker_inspect_request, info) == 56, "pagewalker ABI layout");
+
+enum pagewalker_session_state {
+	PW_SESSION_READY,
+	PW_SESSION_BUSY,
+	PW_SESSION_DROPPED,
+};
+
+struct pagewalker_session {
+	atomic_t state;
+	wait_queue_head_t wait;
+};
 
 static int pagewalker_open(struct inode *mut_inode, struct file *mut_file);
+static int pagewalker_release(struct inode *mut_inode, struct file *mut_file);
+static __poll_t pagewalker_poll(struct file *mut_file, poll_table *mut_table);
 static long pagewalker_handle_ioctl(struct file *mut_file, unsigned int cmd, unsigned long arg);
 
 static const struct file_operations gs_pagewalker_fops = {
 	.owner = THIS_MODULE,
 	.open = pagewalker_open,
+	.release = pagewalker_release,
+	.poll = pagewalker_poll,
 	.unlocked_ioctl = pagewalker_handle_ioctl,
 };
 
@@ -113,7 +136,7 @@ static long pagewalker_get_info(unsigned long arg)
 }
 
 /* Command 2: copy a run of bytes and report the walk of its start address. */
-static long pagewalker_read(unsigned long arg)
+static long pagewalker_read(unsigned long arg, bool *mut_should_drop)
 {
 	struct pagewalker_read_request *req = kmalloc(sizeof(*req), GFP_KERNEL);
 	if (req == NULL) {
@@ -127,6 +150,16 @@ static long pagewalker_read(unsigned long arg)
 		goto out_free_req;
 	}
 
+	unsigned long request_start = untagged_addr(arg);
+	u64 dest = untagged_addr(req->ubuf);
+	u64 size = min_t(u64, req->size, PW_READ_MAX);
+
+	if (size != 0 && ((dest >= request_start && dest - request_start < sizeof(*req)) ||
+			  (dest < request_start && request_start - dest < size))) {
+		ret = -EINVAL;
+		goto out_free_req;
+	}
+
 	/*
 	 * A negative return is a hard error (bad pid / no such task). A completed
 	 * call returns 0; req->bytes_read and req->stopped report how far the run
@@ -135,6 +168,9 @@ static long pagewalker_read(unsigned long arg)
 	ret = perform_read(req);
 	if (ret < 0) {
 		goto out_free_req;
+	}
+	if (req->stopped == PW_STOP_NOTKERNEL || req->stopped == PW_STOP_NONCANON) {
+		*mut_should_drop = true;
 	}
 
 	if (copy_to_user((void __user *)arg, req, sizeof(*req)) != 0) {
@@ -147,9 +183,63 @@ out_free_req:
 	return ret;
 }
 
+static long pagewalker_inspect(unsigned long arg)
+{
+	struct pagewalker_inspect_request req;
+
+	if (copy_from_user(&req, (void __user *)arg, sizeof(req)) != 0) {
+		return -EFAULT;
+	}
+
+	int ret = perform_inspect(&req);
+
+	if (ret < 0) {
+		return ret;
+	}
+	if (copy_to_user((void __user *)arg, &req, sizeof(req)) != 0) {
+		return -EFAULT;
+	}
+	return 0;
+}
+
 static int pagewalker_open(struct inode *mut_inode, struct file *mut_file)
 {
-	return (capable(CAP_SYS_RAWIO)) ? 0 : -EPERM;
+	if (!capable(CAP_SYS_RAWIO)) {
+		return -EPERM;
+	}
+
+	struct pagewalker_session *session = kzalloc(sizeof(*session), GFP_KERNEL);
+
+	if (session == NULL) {
+		return -ENOMEM;
+	}
+	atomic_set(&session->state, PW_SESSION_READY);
+	init_waitqueue_head(&session->wait);
+	mut_file->private_data = session;
+	return 0;
+}
+
+static int pagewalker_release(struct inode *mut_inode, struct file *mut_file)
+{
+	kfree(mut_file->private_data);
+	mut_file->private_data = NULL;
+	return 0;
+}
+
+static __poll_t pagewalker_poll(struct file *mut_file, poll_table *mut_table)
+{
+	struct pagewalker_session *session = mut_file->private_data;
+
+	poll_wait(mut_file, &session->wait, mut_table);
+	switch (atomic_read(&session->state)) {
+	case PW_SESSION_READY:
+		return EPOLLOUT | EPOLLWRNORM;
+	case PW_SESSION_BUSY:
+		return 0;
+	case PW_SESSION_DROPPED:
+	default:
+		return EPOLLERR | EPOLLHUP;
+	}
 }
 
 static long pagewalker_handle_ioctl(struct file *mut_file, unsigned int cmd, unsigned long arg)
@@ -158,14 +248,54 @@ static long pagewalker_handle_ioctl(struct file *mut_file, unsigned int cmd, uns
 		return -EPERM;
 	}
 
+	struct pagewalker_session *session = mut_file->private_data;
+	long ret;
+	bool should_drop = false;
+
+	for (;;) {
+		int state = atomic_cmpxchg(&session->state, PW_SESSION_READY, PW_SESSION_BUSY);
+
+		if (state == PW_SESSION_READY) {
+			break;
+		}
+		if (state != PW_SESSION_BUSY) {
+			return -ESHUTDOWN;
+		}
+		if ((READ_ONCE(mut_file->f_flags) & O_NONBLOCK) != 0) {
+			return -EAGAIN;
+		}
+		if (wait_event_interruptible(session->wait,
+					     atomic_read(&session->state) != PW_SESSION_BUSY) != 0) {
+			return -EINTR;
+		}
+	}
 	switch (cmd) {
 	case PAGEWALKER_IOC_GET_INFO:
-		return pagewalker_get_info(arg);
+		ret = pagewalker_get_info(arg);
+		break;
 	case PAGEWALKER_IOC_READ:
-		return pagewalker_read(arg);
+		ret = pagewalker_read(arg, &should_drop);
+		break;
+	case PAGEWALKER_IOC_INSPECT:
+		ret = pagewalker_inspect(arg);
+		break;
 	default:
-		return -ENOTTY;
+		ret = -ENOTTY;
+		break;
 	}
+	if (ret == -ENOTTY || ret == -EINVAL || ret == -EFAULT || ret == -EADDRNOTAVAIL ||
+	    ret == -EOVERFLOW || ret == -EINTR) {
+		should_drop = true;
+	}
+
+	if (should_drop) {
+		atomic_set_release(&session->state, PW_SESSION_DROPPED);
+		wake_up_interruptible_poll(&session->wait, EPOLLERR | EPOLLHUP);
+	} else {
+		atomic_set_release(&session->state, PW_SESSION_READY);
+		wake_up_interruptible_poll(&session->wait, EPOLLOUT | EPOLLWRNORM);
+	}
+	return ret;
 }
 
 static int __init pagewalker_init(void)

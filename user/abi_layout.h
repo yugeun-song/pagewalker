@@ -61,6 +61,11 @@ static inline void check_abi_layout(void)
     assert(offsetof(struct pagewalker_read_request, stopped) == 40);
     assert(offsetof(struct pagewalker_read_request, pad) == 44);
     assert(offsetof(struct pagewalker_read_request, info) == 48);
+    assert(sizeof(struct pagewalker_inspect_request) == 304);
+    assert(offsetof(struct pagewalker_inspect_request, vaddr) == 8);
+    assert(offsetof(struct pagewalker_inspect_request, mapping_flags) == 16);
+    assert(offsetof(struct pagewalker_inspect_request, pci_start) == 40);
+    assert(offsetof(struct pagewalker_inspect_request, info) == 56);
 }
 
 #endif /* USER_ABI_LAYOUT_H */

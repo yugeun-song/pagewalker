@@ -11,6 +11,7 @@
 enum pagewalker_cmd {
 	PAGEWALKER_CMD_ID = 1,
 	PAGEWALKER_CMD_READ = 2,
+	PAGEWALKER_CMD_INSPECT = 3,
 };
 
 enum pagewalker_paging_level {
@@ -163,5 +164,38 @@ struct pagewalker_read_request {
 
 #define PAGEWALKER_IOC_READ _IOWR(PAGEWALKER_IOC_MAGIC, PAGEWALKER_CMD_READ, \
 				  struct pagewalker_read_request)
+
+#define PW_INSPECT_F_KERNEL (1U << 0)
+
+#define PW_MAP_SYSTEM_RAM (1U << 0)
+#define PW_MAP_IOMEM (1U << 1)
+#define PW_MAP_PCI_BAR (1U << 2)
+#define PW_MAP_PCIE (1U << 3)
+#define PW_MAP_VMA_IO (1U << 4)
+#define PW_MAP_VMA_PFNMAP (1U << 5)
+#define PW_MAP_VMA_MIXEDMAP (1U << 6)
+#define PW_MAP_VMA_FILE (1U << 7)
+#define PW_MAP_VMA_HUGETLB (1U << 8)
+#define PW_MAP_VMA (1U << 9)
+#define PW_MAP_VMALLOC_RANGE (1U << 10)
+
+struct pagewalker_inspect_request {
+	__u32 pid;
+	__u32 flags;
+	__u64 vaddr;
+
+	__u32 mapping_flags;
+	__u32 pci_domain;
+	__u32 pci_bus;
+	__u32 pci_devfn;
+	__u32 pci_bar;
+	__u32 pad;
+	__u64 pci_start;
+	__u64 pci_end;
+	struct pagewalker_result info;
+};
+
+#define PAGEWALKER_IOC_INSPECT _IOWR(PAGEWALKER_IOC_MAGIC, PAGEWALKER_CMD_INSPECT, \
+				     struct pagewalker_inspect_request)
 
 #endif /* INCLUDE_PAGEWALKER_COMMON_H */

@@ -255,4 +255,13 @@ static inline unsigned long pw_arch_untag_addr(unsigned long vaddr)
 #endif
 }
 
+static inline bool pw_arch_is_kernel_addr(unsigned long vaddr, unsigned int va_bits)
+{
+#if defined(CONFIG_ARM64)
+	return (~untagged_addr(vaddr) >> va_bits) == 0;
+#else
+	return (long)vaddr < 0 && pw_arch_is_addr_representable(vaddr, va_bits);
+#endif
+}
+
 #endif /* KERNEL_ARCH_H */

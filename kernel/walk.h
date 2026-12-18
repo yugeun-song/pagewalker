@@ -21,5 +21,6 @@ int perform_page_walk(struct pagewalker_result *mut_res, pid_t pid);
  * RAM. Fault-tolerant: a hole or unmapped page truncates the run.
  */
 int perform_read(struct pagewalker_read_request *mut_req);
+int perform_inspect(struct pagewalker_inspect_request *mut_req);
 
 #endif /* KERNEL_WALK_H */

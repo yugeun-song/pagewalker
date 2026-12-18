@@ -78,6 +78,90 @@ _project_completion_path_option()
     esac
 }
 
+_pagewalkerctl_completion_candidates()
+{
+    local fragment=$1 argument='' kernel=0 inspect=0 operands=0 end_options=0 word letters option
+    local candidate_prefix='' candidate
+    local -a candidates=()
+    shift
+    for word in "$@"; do
+        if [ -n "$argument" ]; then
+            argument=''
+            continue
+        fi
+        if [ "$end_options" = 1 ]; then
+            operands=$((operands + 1))
+            continue
+        fi
+        case "$word" in
+            --) end_options=1 ;;
+            --kernel) kernel=1 ;;
+            --inspect) inspect=1 ;;
+            --format|--cols|--group) argument=${word#--} ;;
+            --*) ;;
+            -?*)
+                letters=${word#-}
+                while [ -n "$letters" ]; do
+                    option=${letters%"${letters#?}"}
+                    letters=${letters#?}
+                    case "$option" in
+                        k) kernel=1 ;;
+                        f|w|g)
+                            if [ -z "$letters" ]; then
+                                argument=$option
+                            fi
+                            break
+                            ;;
+                    esac
+                done
+                ;;
+            *) operands=$((operands + 1)) ;;
+        esac
+    done
+
+    if [ "$end_options" = 0 ] && [ -z "$argument" ]; then
+        if [ "$inspect" = 1 ] && [[ "$fragment" = -* ]]; then
+            candidates=(-h -k --help --kernel)
+        else
+            case "$fragment" in
+                --format=*) argument=format; candidate_prefix=--format=; fragment=${fragment#*=} ;;
+                -f?*) argument=f; candidate_prefix=-f; fragment=${fragment#-f} ;;
+                --*=*|-w?*|-g?*) return 0 ;;
+                -*)
+                    candidates=(-h -k -f -x -c -r -F -w -g -u --help --kernel --format
+                        --hex --cjk --raw --force --cols --group --upper --inspect --no-report --allow-mmio)
+                    ;;
+            esac
+        fi
+    fi
+
+    case "$argument" in
+        f|format) candidates=(hex raw cjk utf8) ;;
+        '')
+            if [ "$operands" = 0 ] && [[ "$fragment" != -* ]]; then
+                if [ "$kernel" = 0 ]; then
+                    for word in /proc/[0-9]*/; do
+                        [ -d "$word" ] || continue
+                        candidate=${word%/}
+                        candidates+=("${candidate##*/}")
+                    done
+                elif [ -z "$fragment" ]; then
+                    candidates=(_text memblock swapper_pg_dir)
+                elif [[ "$fragment" != 0[xX]* ]] && [ -r /proc/kallsyms ]; then
+                    awk -v prefix="$fragment" 'index($3, prefix) == 1 && !seen[$3]++ { print $3 }' /proc/kallsyms
+                    return
+                fi
+            fi
+            ;;
+    esac
+
+    for candidate in "${candidates[@]}"; do
+        if [[ "$candidate" = "$fragment"* ]]; then
+            printf '%s%s\n' "$candidate_prefix" "$candidate"
+        fi
+    done
+}
+
 if [ -n "${ZSH_VERSION-}" ]; then
     if ! type compdef >/dev/null 2>&1; then
         autoload -Uz compinit
@@ -116,6 +200,21 @@ if [ -n "${ZSH_VERSION-}" ]; then
     else
         compdef _project_zsh_completion make
     fi
+
+    _pagewalkerctl_zsh_completion()
+    {
+        emulate -L zsh
+        local candidate index
+        local -a prior=() candidates=()
+        for ((index = 2; index < CURRENT; index++)); do
+            prior+=("${words[index]}")
+        done
+        while IFS= read -r candidate; do
+            candidates+=("$candidate")
+        done < <(_pagewalkerctl_completion_candidates "$PREFIX" "${prior[@]}")
+        compadd -- "${candidates[@]}"
+    }
+    compdef _pagewalkerctl_zsh_completion pagewalkerctl
 else
     _project_bash_completion()
     {
@@ -156,6 +255,23 @@ else
     else
         complete -o default -F _project_bash_completion make
     fi
+
+    _pagewalkerctl_bash_completion()
+    {
+        local fragment=$2 count=$((COMP_CWORD - 1)) equals_prefix='' candidate
+        COMPREPLY=()
+        if [ "$fragment" = = ] && (( count >= 1 )); then
+            equals_prefix=${COMP_WORDS[count]}
+            count=$((count - 1))
+        elif (( count >= 2 )) && [ "${COMP_WORDS[count]}" = = ]; then
+            equals_prefix=${COMP_WORDS[count - 1]}=
+            count=$((count - 2))
+        fi
+        while IFS= read -r candidate; do
+            COMPREPLY+=("${candidate#"$equals_prefix"}")
+        done < <(_pagewalkerctl_completion_candidates "$equals_prefix$fragment" "${COMP_WORDS[@]:1:count}")
+    }
+    complete -F _pagewalkerctl_bash_completion pagewalkerctl
 fi
 if command -v register-python-argcomplete >/dev/null 2>&1; then
     _project_completion_shell=bash

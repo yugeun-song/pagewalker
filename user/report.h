@@ -36,7 +36,9 @@
 
 /* Render the full walk report into `mut_buf` (BUFFER_SIZE bytes); returns length. */
 int build_report(char *mut_buf, const struct pagewalker_result *res, unsigned int pid,
-                 int is_kernel_mode);
+                 int is_kernel_mode, int has_sample);
+
+void print_mapping(const struct pagewalker_inspect_request *req);
 
 /* Short name of the page-table level that held the final leaf entry. */
 const char *get_leaf_level_name(unsigned int level);
