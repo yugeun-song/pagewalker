@@ -8,10 +8,7 @@ BreakBeforeBraces: Custom
 BraceWrapping:
     AfterFunction: true
 InsertBraces: true
-AllowShortFunctionsOnASingleLine:
-    Empty: false
-    Inline: false
-    Other: false
+AllowShortFunctionsOnASingleLine: None
 AllowShortEnumsOnASingleLine: false
 Cpp11BracedListStyle: Block
 AlignTrailingComments:

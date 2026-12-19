@@ -10,10 +10,7 @@ BraceWrapping:
     AfterFunction: true
 BreakBeforeTernaryOperators: false
 InsertBraces: true
-AllowShortFunctionsOnASingleLine:
-    Empty: false
-    Inline: false
-    Other: false
+AllowShortFunctionsOnASingleLine: None
 AllowShortEnumsOnASingleLine: false
 Cpp11BracedListStyle: Block
 AlignTrailingComments:
